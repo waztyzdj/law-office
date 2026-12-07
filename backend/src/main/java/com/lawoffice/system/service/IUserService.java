@@ -188,6 +188,9 @@ public interface IUserService extends IBaseService<User, UserVO> {
      */
     List<Permission> getUserPermissionsInCurrentTenant(String userId);
 
+    /** 判断用户是否为当前租户的默认管理员或平台管理员，供业务模块校验租户级管理范围。 */
+    boolean isCurrentTenantAdministrator(String userId);
+
     /**
      * 查询用户权限编码。
      *

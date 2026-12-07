@@ -1012,6 +1012,21 @@ public class UserServiceImpl extends BaseServiceImpl<UserMapper, User, UserVO> i
     }
 
     @Override
+    public boolean isCurrentTenantAdministrator(String userId) {
+        String tenantId = TenantContextHolder.getCurrentTenantId();
+        if (!StringUtils.hasText(userId) || !StringUtils.hasText(tenantId)) {
+            return false;
+        }
+        if (!SYSTEM_TENANT_ID.equals(tenantId)) {
+            String adminRole = buildTenantAdminRoleCode(tenantId);
+            if (getUserRoles(userId).stream().anyMatch(role -> adminRole.equals(role.getRoleCode()))) {
+                return true;
+            }
+        }
+        return isPlatformAdmin(userId);
+    }
+
+    @Override
     public List<Permission> getUserPermissionsInCurrentTenant(String userId) {
         return getUserPermissionsInTenant(userId, TenantContextHolder.getCurrentTenantId());
     }

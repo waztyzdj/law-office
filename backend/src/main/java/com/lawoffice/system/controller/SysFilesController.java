@@ -5,6 +5,7 @@ import com.lawoffice.framework.controller.BaseController;
 import com.lawoffice.framework.enums.LogType;
 import com.lawoffice.framework.enums.OperateType;
 import com.lawoffice.framework.result.BaseResult;
+import com.lawoffice.framework.util.RequestContextUtils;
 import com.lawoffice.system.entity.SysFiles;
 import com.lawoffice.system.req.FileRelationReq;
 import com.lawoffice.system.req.FileUploadReq;
@@ -28,6 +29,8 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import static com.lawoffice.system.constant.SysFileConstants.requireGenericRelationType;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -50,6 +53,7 @@ public class SysFilesController extends BaseController<ISysFilesService, SysFile
             @Valid FileUploadReq req,
             HttpServletRequest request) {
         String username = (String) request.getAttribute("username");
+        requireGenericRelationType(req.getBizType());
         return BaseResult.success(baseService.uploadFile(username, file, req));
     }
 
@@ -60,6 +64,8 @@ public class SysFilesController extends BaseController<ISysFilesService, SysFile
             @Valid @RequestBody FileRelationReq req,
             HttpServletRequest request) {
         String username = (String) request.getAttribute("username");
+        requireGenericRelationType(req.getBizType());
+        baseService.checkFileOwner(req.getFileId(), username);
         return BaseResult.success(baseService.bindFile(username, req));
     }
 
@@ -70,7 +76,7 @@ public class SysFilesController extends BaseController<ISysFilesService, SysFile
             @PathVariable String relationId,
             HttpServletRequest request) {
         String username = (String) request.getAttribute("username");
-        baseService.unbindFile(username, relationId);
+        baseService.unbindGenericFile(username, relationId);
         return BaseResult.success();
     }
 
@@ -80,6 +86,7 @@ public class SysFilesController extends BaseController<ISysFilesService, SysFile
             @PathVariable String bizType,
             @PathVariable String bizId,
             HttpServletRequest request) {
+        requireGenericRelationType(bizType);
         return BaseResult.success(baseService.listFilesByBizForOwner(bizType, bizId, getUsername(request)));
     }
 
@@ -104,7 +111,7 @@ public class SysFilesController extends BaseController<ISysFilesService, SysFile
         response.setHeader("Content-Disposition", HttpDownloadUtils.buildContentDisposition(fileName));
         response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
 
-        try (InputStream inputStream = baseService.downloadFileContent(fileId)) {
+        try (InputStream inputStream = baseService.downloadFileContent(fileId, RequestContextUtils.buildContext(request))) {
             inputStream.transferTo(response.getOutputStream());
         }
     }

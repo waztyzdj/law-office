@@ -6,6 +6,7 @@ import type { ComputedRef, Ref } from 'vue';
 import type { LocationQueryRaw } from 'vue-router';
 import type {
   WorkbenchCardOpenPayload,
+  WorkbenchCaseOpenPayload,
   WorkbenchTodoTabKey,
 } from '../types';
 
@@ -13,11 +14,13 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { message } from 'ant-design-vue';
+import { isCaseTodoRequestType } from '#/api/case/todo';
 
 interface UseWorkbenchCardNavigationOptions {
   card: ComputedRef<WorkbenchLayoutCard>;
   sourceCard?: ComputedRef<WorkbenchLayoutCard>;
   todoActiveTab: Ref<WorkbenchTodoTabKey>;
+  onOpenCaseItem: (payload: WorkbenchCaseOpenPayload) => void;
   onOpenMessageItem: (payload: WorkbenchCardOpenPayload) => void;
   onOpenWorkflowItem: (payload: WorkbenchCardOpenPayload) => void;
 }
@@ -40,7 +43,7 @@ export function useWorkbenchCardNavigation(
       return '进入我的消息';
     }
     if (options.card.value.cardCode === 'favorite') {
-      return '进入文档中心';
+      return '进入我的收藏';
     }
     return '进入模块';
   });
@@ -59,6 +62,22 @@ export function useWorkbenchCardNavigation(
       options.onOpenMessageItem({ card: getPayloadCard(), item });
       return;
     }
+    const target = splitTargetPath(rawTargetPath);
+    if (options.card.value.cardCode === 'todo' && target.path === '/case/management') {
+      const query = buildRouteQuery(item, target.query);
+      const caseId = typeof query.caseId === 'string' ? query.caseId : '';
+      if (!caseId) {
+        message.warning('该案件待办缺少案件标识');
+        return;
+      }
+      options.onOpenCaseItem({
+        card: getPayloadCard(), caseId, item, finance: query.tab === 'finance',
+        receiptId: typeof query.receiptId === 'string' ? query.receiptId : undefined,
+        requestType: isCaseTodoRequestType(query.requestType) ? query.requestType : undefined,
+        requestId: typeof query.requestId === 'string' ? query.requestId : undefined,
+      });
+      return;
+    }
     if (shouldOpenWorkflowDrawer(item)) {
       options.onOpenWorkflowItem({ card: getPayloadCard(), item });
       return;
@@ -71,7 +90,6 @@ export function useWorkbenchCardNavigation(
       window.open(rawTargetPath, '_blank', 'noopener,noreferrer');
       return;
     }
-    const target = splitTargetPath(rawTargetPath);
     if (!target.path) {
       message.warning('该事项暂未配置跳转路径');
       return;
@@ -85,12 +103,14 @@ export function useWorkbenchCardNavigation(
   function openCardModule() {
     if (options.card.value.cardCode === 'todo') {
       const path =
-        options.todoActiveTab.value === 'todo' ? '/workflow/todo' : '/workflow/done';
+        options.todoActiveTab.value === 'todo'
+          ? '/case-approval/todo'
+          : '/case-approval/done';
       pushRoute({ path });
       return;
     }
     if (options.card.value.cardCode === 'cc') {
-      pushRoute({ path: '/workflow/cc' });
+      pushRoute({ path: '/case-approval/cc' });
       return;
     }
     if (options.card.value.cardCode === 'message') {
@@ -98,7 +118,7 @@ export function useWorkbenchCardNavigation(
       return;
     }
     if (options.card.value.cardCode === 'favorite') {
-      pushRoute({ name: 'DocumentCenter', query: { scope: 'starred' } });
+      pushRoute({ path: '/case-approval/favorite', query: { scope: 'starred' } });
     }
   }
 
@@ -113,6 +133,9 @@ export function useWorkbenchCardNavigation(
   }
 
   function shouldOpenWorkflowDrawer(item: WorkbenchCardItem) {
+    if (typeof item.targetPath === 'string' && item.targetPath.split('?')[0] === '/case/management') {
+      return false;
+    }
     if (options.card.value.cardCode === 'todo' || options.card.value.cardCode === 'cc') {
       return true;
     }

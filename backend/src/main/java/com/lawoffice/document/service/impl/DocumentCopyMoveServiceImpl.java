@@ -12,6 +12,7 @@ import com.lawoffice.system.entity.SysFiles;
 import com.lawoffice.system.mapper.SysFileRelationMapper;
 import com.lawoffice.system.mapper.SysFilesMapper;
 import com.lawoffice.document.req.DocumentCopyReq;
+import com.lawoffice.document.service.IBusinessFileContentPolicy;
 import com.lawoffice.document.service.IDocumentCopyMoveService;
 import com.lawoffice.document.service.IDocumentFileAccessService;
 import com.lawoffice.document.service.IDocumentScopeService;
@@ -40,6 +41,7 @@ public class DocumentCopyMoveServiceImpl implements IDocumentCopyMoveService {
     private final IDocumentFileAccessService documentFileAccessService;
     private final IDocumentSharedSpaceService documentSharedSpaceService;
     private final MinioUtils minioUtils;
+    private final List<IBusinessFileContentPolicy> contentPolicies;
 
     @Override
     public void validateNotMoveToDescendant(String sourceId, String targetParentId, String tenantId) {
@@ -237,6 +239,7 @@ public class DocumentCopyMoveServiceImpl implements IDocumentCopyMoveService {
         if (!documentFileAccessService.canDownload(file, context)) {
             throw new IllegalArgumentException("无权复制该文档");
         }
+        contentPolicies.forEach(policy -> policy.requireContentAccess(file.getId(), context.toRequestContext()));
     }
 
     /**

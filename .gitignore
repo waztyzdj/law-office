@@ -83,6 +83,21 @@ pnpm-debug.log*
 # 数据库 / 临时文件
 *.sql
 sql/*.sql
+!sql/建表脚本.sql
+!sql/文件业务关联新增用途字段.sql
+!sql/案件模块建表脚本.sql
+!sql/案件管理菜单.sql
+!sql/案件管理权限.sql
+!sql/站内消息建表脚本.sql
+!sql/案件编号按年度流水升级.sql
+!sql/案件收案信息升级.sql
+!sql/case_lifecycle_workbench_upgrade.sql
+!sql/case_contract_application_upgrade.sql
+!sql/case_invoice_application_upgrade.sql
+!sql/case_application_review_upgrade.sql
+!sql/案件函件类型字典初始化.sql
+!sql/case_letter_content_upgrade.sql
+!sql/case_work_record_upgrade.sql
 *.db
 *.sqlite
 *.sqlitedb

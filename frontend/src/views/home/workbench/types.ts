@@ -2,6 +2,7 @@ import type {
   WorkbenchCardItem,
   WorkbenchLayoutCard,
 } from '#/api/home/workbench';
+import type { CaseTodoOpenPayload } from '#/api/case/todo';
 
 export type WorkbenchTodoTabKey = 'done' | 'todo';
 export type WorkbenchCcTabKey = 'read-cc' | 'unread-cc';
@@ -28,6 +29,8 @@ export interface WorkbenchCardOpenPayload {
   card: WorkbenchLayoutCard;
   item: WorkbenchCardItem;
 }
+
+export interface WorkbenchCaseOpenPayload extends WorkbenchCardOpenPayload, CaseTodoOpenPayload {}
 
 export interface WorkbenchQuickEntryActionPayload {
   draft: boolean;

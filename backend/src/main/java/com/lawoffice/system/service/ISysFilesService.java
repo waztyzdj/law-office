@@ -1,5 +1,6 @@
 package com.lawoffice.system.service;
 
+import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.framework.service.IBaseService;
 import com.lawoffice.system.entity.SysFiles;
 import com.lawoffice.system.req.FileRelationReq;
@@ -29,6 +30,9 @@ public interface ISysFilesService extends IBaseService<SysFiles, SysFilesVO> {
      */
     void unbindFile(String username, String relationId);
 
+    /** 通用入口解绑本人可维护的文件关系。 */
+    void unbindGenericFile(String username, String relationId);
+
     /**
      * 查询业务下绑定的文件。
      */
@@ -50,8 +54,8 @@ public interface ISysFilesService extends IBaseService<SysFiles, SysFilesVO> {
     void checkFileOwner(String fileId, String username);
 
     /**
-     * 下载文件内容流。
+     * 下载文件内容流。调用方先校验业务访问权限，此处统一校验附件内容的额外获取条件。
      */
-    InputStream downloadFileContent(String fileId);
+    InputStream downloadFileContent(String fileId, RequestContext context);
 
 }

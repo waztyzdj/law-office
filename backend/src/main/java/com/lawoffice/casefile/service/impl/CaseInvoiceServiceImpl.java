@@ -1,0 +1,905 @@
+package com.lawoffice.casefile.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.lawoffice.casefile.constant.CaseApplicationRules;
+import com.lawoffice.casefile.constant.CaseRules;
+import com.lawoffice.casefile.entity.CaseBusinessAction;
+import com.lawoffice.casefile.entity.CaseContract;
+import com.lawoffice.casefile.entity.CaseInvoice;
+import com.lawoffice.casefile.entity.CaseInvoiceAllocation;
+import com.lawoffice.casefile.entity.CaseRecord;
+import com.lawoffice.casefile.mapper.CaseBusinessActionMapper;
+import com.lawoffice.casefile.mapper.CaseContractMapper;
+import com.lawoffice.casefile.mapper.CaseInvoiceAllocationMapper;
+import com.lawoffice.casefile.mapper.CaseInvoiceMapper;
+import com.lawoffice.casefile.mapper.CaseRecordMapper;
+import com.lawoffice.casefile.req.CaseInvoiceRequest;
+import com.lawoffice.casefile.req.CaseInvoiceAddressRequest;
+import com.lawoffice.casefile.service.ICaseAccessService;
+import com.lawoffice.casefile.service.ICaseApplicationNotificationService;
+import com.lawoffice.casefile.service.ICaseInvoiceService;
+import com.lawoffice.casefile.service.ICaseReviewAccessService;
+import com.lawoffice.casefile.service.ICaseUserAddressService;
+import com.lawoffice.casefile.vo.CaseInvoiceOptionsVO;
+import com.lawoffice.casefile.vo.CaseInvoiceVO;
+import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
+import com.lawoffice.casefile.vo.CaseInvoiceAllocationVO;
+import com.lawoffice.framework.dto.RequestContext;
+import com.lawoffice.system.service.IUserService;
+import com.lawoffice.util.EntityFillUtils;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.math.RoundingMode;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+@Service
+@RequiredArgsConstructor
+public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
+    private static final BigDecimal ONE_HUNDRED = new BigDecimal("100.0000");
+    private static final BigDecimal RESERVE_RATE = new BigDecimal("0.10");
+    private static final Set<String> APPLY_STATUSES = Set.of(
+            CaseRules.CONTRACT_APPROVED, CaseRules.CONTRACT_EFFECTIVE, CaseRules.CONTRACT_TERMINATED,
+            CaseRules.CLOSING, CaseRules.CLOSE_REJECTED);
+    private final ICaseAccessService access;
+    private final ICaseReviewAccessService reviewers;
+    private final IUserService users;
+    private final ICaseUserAddressService addressBook;
+    private final CaseInvoiceMapper invoices;
+    private final CaseContractMapper contracts;
+    private final CaseInvoiceAllocationMapper allocationMapper;
+    private final CaseRecordMapper records;
+    private final CaseBusinessActionMapper actions;
+    private final JdbcTemplate jdbc;
+    private final ICaseApplicationNotificationService notifications;
+
+    @Override
+    @Transactional(readOnly=true)
+    public CaseInvoiceOptionsVO options(String caseId, RequestContext context) {
+        CaseRecord row = access.require(caseId, context, false, null);
+        requireCanApply(row, context);
+        var result = new CaseInvoiceOptionsVO();
+        result.setCaseId(row.getId());
+        result.setCaseTitle(row.getCaseTitle());
+        result.setRevision(row.getRevision());
+        result.setCurrentUserId(context.getUserId());
+        result.setParties(jdbc.query("""
+                SELECT p.id,p.party_name,p.party_type,p.id_no,p.unified_social_credit_code
+                FROM case_party p JOIN case_party_relation r ON r.party_id=p.id AND r.tenant_id=p.tenant_id
+                  AND r.case_id=p.case_id AND r.delete_flag=0 AND r.relation_type='entrusting'
+                WHERE p.tenant_id=? AND p.case_id=? AND p.delete_flag=0 ORDER BY r.sort_order,p.id
+                """, (rs, index) -> {
+            var party = new CaseInvoiceOptionsVO.Party();
+            party.setId(rs.getString("id"));
+            party.setName(rs.getString("party_name"));
+            party.setPartyType(rs.getString("party_type"));
+            party.setIdentityNumber("person".equals(rs.getString("party_type"))
+                    ? rs.getString("id_no") : rs.getString("unified_social_credit_code"));
+            return party;
+        }, context.getTenantId(), caseId));
+        result.setAllocationMembers(jdbc.query("""
+                SELECT r.user_id,r.relation_type,
+                       COALESCE(NULLIF(r.user_name_snapshot,''),u.realname,u.username) AS member_name,u.phone
+                FROM case_user_relation r
+                JOIN sys_user u ON u.id=r.user_id AND u.delete_flag=0 AND u.status=1
+                JOIN sys_user_tenant t ON t.user_id=u.id AND t.tenant_id=r.tenant_id
+                  AND t.delete_flag=0 AND t.status='1'
+                WHERE r.tenant_id=? AND r.case_id=? AND r.delete_flag=0
+                  AND r.relation_type IN ('lead_lawyer','co_lawyer','legal_assistant')
+                ORDER BY r.sort_order,r.id
+                """, (rs, index) -> {
+            var member = new CaseInvoiceOptionsVO.AllocationMember();
+            member.setId(rs.getString("user_id"));
+            member.setName(rs.getString("member_name"));
+            member.setRelationType(rs.getString("relation_type"));
+            member.setContact(rs.getString("phone"));
+            return member;
+        }, context.getTenantId(), caseId));
+        result.setContracts(contracts.selectList(new LambdaQueryWrapper<CaseContract>()
+                        .eq(CaseContract::getTenantId, context.getTenantId()).eq(CaseContract::getCaseId, caseId)
+                        .eq(CaseContract::getContractType, "formal")
+                        .in(CaseContract::getContractStatus, "approved", "effective", "terminated")
+                        .eq(CaseContract::getDeleteFlag, 0).orderByDesc(CaseContract::getContractVersion))
+                .stream().map(contract -> new CaseInvoiceOptionsVO.Contract(contract.getId(), contract.getContractName())).toList());
+        result.setAddresses(addressBook.listForCurrentUser(context));
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor=Exception.class)
+    public CaseInvoiceVO apply(CaseInvoiceRequest.Apply request, RequestContext context) {
+        CaseRecord row = access.require(request.caseId(), context, true, request.revision());
+        requireCanApply(row, context);
+        validate(request, row);
+        var party = jdbc.query("""
+                SELECT p.party_name,p.party_type,p.id_no,p.unified_social_credit_code
+                FROM case_party p JOIN case_party_relation r ON r.party_id=p.id AND r.tenant_id=p.tenant_id
+                  AND r.case_id=p.case_id AND r.delete_flag=0 AND r.relation_type='entrusting'
+                WHERE p.id=? AND p.tenant_id=? AND p.case_id=? AND p.delete_flag=0
+                """, rs -> rs.next() ? new PartyIdentity(rs.getString("party_name"), rs.getString("party_type"),
+                rs.getString("id_no"), rs.getString("unified_social_credit_code")) : null,
+                request.partyId(), context.getTenantId(), request.caseId());
+        if (party == null) throw new IllegalArgumentException("请选择本案有效的委托人");
+        Integer serviceItemCount = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sys_dict d JOIN sys_dict_item i ON i.dict_id=d.id AND i.tenant_id=d.tenant_id
+                WHERE d.tenant_id=? AND d.dict_code='case_invoice_service_item' AND d.delete_flag=0
+                  AND i.item_value=? AND i.status=1 AND i.delete_flag=0
+                """, Integer.class, context.getTenantId(), request.serviceItem());
+        if (serviceItemCount == null || serviceItemCount == 0) throw new IllegalArgumentException("请选择有效的服务项目");
+        if (StringUtils.hasText(request.contractId()) && contracts.selectCount(new LambdaQueryWrapper<CaseContract>()
+                .eq(CaseContract::getId, request.contractId()).eq(CaseContract::getTenantId, context.getTenantId())
+                .eq(CaseContract::getCaseId, request.caseId()).eq(CaseContract::getContractType, "formal")
+                .in(CaseContract::getContractStatus, "approved", "effective", "terminated")
+                .eq(CaseContract::getDeleteFlag, 0)) == 0) {
+            throw new IllegalArgumentException("关联合同不属于本案或已失效");
+        }
+        List<CaseInvoiceAllocation> allocations = buildAllocations(request, context);
+        var invoice = new CaseInvoice();
+        invoice.setId(IdWorker.getIdStr());
+        invoice.setTenantId(context.getTenantId());
+        invoice.setCaseId(row.getId());
+        invoice.setPartyId(request.partyId());
+        invoice.setInvoiceTitle(party.name());
+        invoice.setIdentityNumber(request.identityNumber().trim());
+        invoice.setGeneralTaxpayer(request.generalTaxpayer());
+        invoice.setInvoiceType(Boolean.TRUE.equals(request.generalTaxpayer()) ? "special" : "normal");
+        invoice.setContactAddress(trim(request.contactAddress()));
+        invoice.setContactPhone(trim(request.contactPhone()));
+        invoice.setInvoiceAmount(request.amount());
+        invoice.setAllocationMode(request.allocationMode());
+        invoice.setServiceItem(trim(request.serviceItem()));
+        invoice.setQuantity(request.quantity());
+        invoice.setUnit(trim(request.unit()));
+        invoice.setSpecification(trim(request.specification()));
+        invoice.setPaid(request.paid());
+        invoice.setPayer(Boolean.TRUE.equals(request.paid()) ? trim(request.payer()) : null);
+        invoice.setPaidAt(Boolean.TRUE.equals(request.paid()) ? request.paidAt() : null);
+        invoice.setEmail(trim(request.email()));
+        invoice.setContractId(trim(request.contractId()));
+        invoice.setCollectionMethod(request.collectionMethod());
+        invoice.setPickupLocation("pickup".equals(request.collectionMethod()) ? trim(request.pickupLocation()) : null);
+        if ("courier".equals(request.collectionMethod())) {
+            invoice.setRecipientName(trim(request.recipientName()));
+            invoice.setRecipientPhone(trim(request.recipientPhone()));
+            invoice.setProvince(trim(request.province()));
+            invoice.setCity(trim(request.city()));
+            invoice.setDistrict(trim(request.district()));
+            invoice.setDetailAddress(trim(request.detailAddress()));
+            invoice.setPostalCode(trim(request.postalCode()));
+        }
+        invoice.setInvoiceStatus(CaseApplicationRules.PENDING);
+        invoice.setRevision(0L);
+        invoice.setApplicantUserId(context.getUserId());
+        invoice.setApplicantName(reviewers.operatorName(context));
+        invoice.setAppliedAt(LocalDateTime.now());
+        invoice.setRemark(trim(request.remark()));
+        invoice.setFinanceRemark(trim(request.financeRemark()));
+        EntityFillUtils.fillAuditFields(invoice, context, true);
+        invoices.insert(invoice);
+        for (CaseInvoiceAllocation allocation : allocations) {
+            allocation.setId(IdWorker.getIdStr());
+            allocation.setTenantId(context.getTenantId());
+            allocation.setCaseId(row.getId());
+            allocation.setInvoiceId(invoice.getId());
+            EntityFillUtils.fillAuditFields(allocation, context, true);
+            allocationMapper.insert(allocation);
+        }
+        notifications.send(row, CaseApplicationRules.INVOICE_BIZ_TYPE, invoice.getId(), "发票申请审核", context);
+        for (CaseInvoiceAllocation allocation : allocations) {
+            notifications.sendAllocationConsent(row, invoice.getId(), allocation, context);
+        }
+
+        var action = new CaseBusinessAction();
+        action.setId(IdWorker.getIdStr());
+        action.setTenantId(context.getTenantId());
+        action.setCaseId(row.getId());
+        action.setStageCode(CaseRules.STAGE_CLOSING);
+        action.setActionCode(CaseRules.ACTION_INVOICE_APPLY);
+        action.setActionStatus("submitted");
+        action.setRelatedType("invoice");
+        action.setRelatedId(invoice.getId());
+        action.setOperatorUserId(context.getUserId());
+        action.setOperatorName(invoice.getApplicantName());
+        action.setOperatedAt(invoice.getAppliedAt());
+        action.setRemark("申请开票：" + invoice.getInvoiceTitle() + "，金额：" + invoice.getInvoiceAmount());
+        EntityFillUtils.fillAuditFields(action, context, true);
+        actions.insert(action);
+
+        updateCaseRevision(row, context);
+        return detailVO(invoice, row, context);
+    }
+
+    @Override
+    @Transactional(readOnly=true)
+    public List<CaseInvoiceVO> list(String caseId, RequestContext context) {
+        CaseRecord row = access.require(caseId, context, false, null);
+        List<CaseInvoice> rows = invoices.selectList(new LambdaQueryWrapper<CaseInvoice>()
+                .eq(CaseInvoice::getTenantId, context.getTenantId()).eq(CaseInvoice::getCaseId, caseId)
+                .eq(CaseInvoice::getDeleteFlag, 0).orderByDesc(CaseInvoice::getAppliedAt));
+        List<String> invoiceIds = rows.stream().map(CaseInvoice::getId).toList();
+        Map<String, List<CaseInvoiceAllocationVO>> allocations = allocationVOs(invoiceIds, caseId, context);
+        Map<String, BigDecimal> receivedAmounts = receivedAmounts(invoiceIds, caseId, context);
+        boolean finance = reviewers.isFinanceManager(context);
+        return rows.stream().map(invoice -> {
+            var result = toVO(invoice);
+            result.setCanEditIssueInfo(canEditIssueInfo(invoice, finance)
+                    && !CaseRules.CANCELED.equals(row.getCaseStatus()));
+            result.setAllocations(allocations.getOrDefault(invoice.getId(), List.of()));
+            result.setReceivableAmount(invoice.getInvoiceAmount());
+            result.setReceivedAmount(receivedAmounts.getOrDefault(invoice.getId(), BigDecimal.ZERO.setScale(2)));
+            return result;
+        }).toList();
+    }
+
+    @Override
+    @Transactional(readOnly=true)
+    public CaseInvoiceVO detail(String id, RequestContext context) {
+        CaseInvoice invoice=requireInvoice(id,context,false);
+        CaseRecord row=access.require(invoice.getCaseId(),context,false,null);
+        return detailVO(invoice,row,context);
+    }
+
+    @Override
+    @Transactional(rollbackFor=Exception.class)
+    public CaseInvoiceVO review(CaseInvoiceRequest.Review request, RequestContext context) {
+        CaseInvoice initial=requireInvoice(request.id(),context,false);
+        // 同一案件的申请提交与审核使用相同的案件锁顺序，避免跨表反向加锁。
+        CaseRecord row=access.require(initial.getCaseId(),context,true,null);
+        if (!reviewers.isFinanceManager(context)) throw new IllegalArgumentException("仅当前租户财务主管可审核发票申请");
+        if (CaseRules.CANCELED.equals(row.getCaseStatus())) throw new IllegalArgumentException("已作废案件不能审核发票申请");
+        CaseInvoice invoice=requireInvoice(request.id(),context,true);
+        if (!CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())) throw new IllegalArgumentException("该发票申请已处理，请刷新后查看");
+        if (!java.util.Objects.equals(invoice.getRevision(),request.revision())) throw new IllegalArgumentException("申请已更新，请刷新后重试");
+        if (!"approve".equals(request.result()) && !"reject".equals(request.result())) throw new IllegalArgumentException("无效的审核结果");
+        String comment=trim(request.comment());
+        boolean rejected="reject".equals(request.result());
+        String invoiceNumber = null;
+        String ticketType = null;
+        if (!rejected) {
+            invoiceNumber = normalizeInvoiceNumber(request.invoiceNumber());
+            ticketType = normalizeTicketType(request.ticketType());
+            if (request.issuedAt() == null) throw new IllegalArgumentException("请填写开票时间");
+            requireUniqueInvoiceNumber(invoice, context, invoiceNumber);
+            List<CaseInvoiceAllocation> allocations = allocationMapper.selectList(new LambdaQueryWrapper<CaseInvoiceAllocation>()
+                    .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
+                    .eq(CaseInvoiceAllocation::getCaseId, row.getId())
+                    .eq(CaseInvoiceAllocation::getInvoiceId, invoice.getId())
+                    .eq(CaseInvoiceAllocation::getDeleteFlag, 0));
+            if (!allocations.isEmpty() && allocations.stream().anyMatch(allocation -> !"agreed".equals(allocation.getConsentStatus()))) {
+                throw new IllegalArgumentException("发票分配人员尚未全部确认，不能审核通过");
+            }
+        }
+        if (rejected && comment==null) throw new IllegalArgumentException("请填写退回原因");
+        if (comment!=null && comment.length()>2000) throw new IllegalArgumentException("审核意见最多2000字");
+        String status=rejected ? CaseApplicationRules.REJECTED : CaseApplicationRules.INVOICE_ISSUED;
+        LocalDateTime reviewedAt=LocalDateTime.now();
+        String reviewerName=reviewers.operatorName(context);
+        LambdaUpdateWrapper<CaseInvoice> update = new LambdaUpdateWrapper<CaseInvoice>()
+                .eq(CaseInvoice::getId,invoice.getId()).eq(CaseInvoice::getTenantId,context.getTenantId())
+                .eq(CaseInvoice::getCaseId,row.getId()).eq(CaseInvoice::getDeleteFlag,0)
+                .eq(CaseInvoice::getInvoiceStatus,CaseApplicationRules.PENDING).eq(CaseInvoice::getRevision,request.revision())
+                .set(CaseInvoice::getInvoiceStatus,status).set(CaseInvoice::getRevision,request.revision()+1)
+                .set(CaseInvoice::getReviewerUserId,context.getUserId()).set(CaseInvoice::getReviewerName,reviewerName)
+                .set(CaseInvoice::getReviewedAt,reviewedAt).set(CaseInvoice::getReviewComment,comment)
+                .set(CaseInvoice::getUpdateBy,context.getUsername()).set(CaseInvoice::getUpdateTime,reviewedAt);
+        if (!rejected) {
+            update.set(CaseInvoice::getInvoiceNumber, invoiceNumber)
+                    .set(CaseInvoice::getTicketType, ticketType)
+                    .set(CaseInvoice::getIssuedAt, request.issuedAt());
+        }
+        int updated;
+        try {
+            updated = invoices.update(null, update);
+        } catch (DuplicateKeyException duplicate) {
+            throw new IllegalArgumentException("该发票号码已被使用", duplicate);
+        }
+        if (updated!=1) throw new IllegalArgumentException("申请已更新，请刷新后重试");
+        invoice.setInvoiceStatus(status); invoice.setRevision(request.revision()+1);
+        invoice.setReviewerUserId(context.getUserId()); invoice.setReviewerName(reviewerName);
+        invoice.setReviewedAt(reviewedAt); invoice.setReviewComment(comment);
+        if (!rejected) {
+            invoice.setInvoiceNumber(invoiceNumber);
+            invoice.setTicketType(ticketType);
+            invoice.setIssuedAt(request.issuedAt());
+        }
+        saveReviewAction(row,invoice,rejected,context);
+        notifications.complete(CaseApplicationRules.INVOICE_BIZ_TYPE,invoice.getId(),context);
+        if (rejected) {
+            allocationMapper.selectList(new LambdaQueryWrapper<CaseInvoiceAllocation>()
+                    .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
+                    .eq(CaseInvoiceAllocation::getInvoiceId, invoice.getId())
+                    .eq(CaseInvoiceAllocation::getConsentStatus, "pending")
+                    .eq(CaseInvoiceAllocation::getDeleteFlag, 0))
+                    .forEach(allocation -> notifications.completeAllocationConsent(allocation, context));
+        }
+        updateCaseRevision(row,context);
+        return detailVO(invoice,row,context);
+    }
+
+    @Override
+    @Transactional(rollbackFor=Exception.class)
+    public CaseInvoiceVO updateIssueInfo(CaseInvoiceRequest.IssueInfo request, RequestContext context) {
+        CaseInvoice initial = requireInvoice(request.id(), context, false);
+        CaseRecord row = access.require(initial.getCaseId(), context, true, null);
+        if (!reviewers.isFinanceManager(context)) throw new IllegalArgumentException("仅当前租户财务主管可维护发票开票信息");
+        if (CaseRules.CANCELED.equals(row.getCaseStatus())) throw new IllegalArgumentException("已作废案件不能维护发票开票信息");
+
+        CaseInvoice invoice = requireInvoice(request.id(), context, true);
+        if (!CaseApplicationRules.APPROVED.equals(invoice.getInvoiceStatus())
+                && !CaseApplicationRules.INVOICE_ISSUED.equals(invoice.getInvoiceStatus())) {
+            throw new IllegalArgumentException("仅审核通过或已开票的发票可以维护开票信息");
+        }
+        if (!java.util.Objects.equals(invoice.getRevision(), request.revision())) {
+            throw new IllegalArgumentException("发票申请已更新，请刷新后重试");
+        }
+
+        String invoiceNumber = normalizeInvoiceNumber(request.invoiceNumber());
+        String ticketType = normalizeTicketType(request.ticketType());
+        requireUniqueInvoiceNumber(invoice, context, invoiceNumber);
+
+        LocalDateTime updatedAt = LocalDateTime.now();
+        int updated;
+        try {
+            updated = invoices.update(null, new LambdaUpdateWrapper<CaseInvoice>()
+                .eq(CaseInvoice::getId, invoice.getId())
+                .eq(CaseInvoice::getTenantId, context.getTenantId())
+                .eq(CaseInvoice::getCaseId, row.getId())
+                .eq(CaseInvoice::getDeleteFlag, 0)
+                .in(CaseInvoice::getInvoiceStatus, CaseApplicationRules.APPROVED, CaseApplicationRules.INVOICE_ISSUED)
+                .eq(CaseInvoice::getRevision, request.revision())
+                .set(CaseInvoice::getInvoiceNumber, invoiceNumber)
+                .set(CaseInvoice::getTicketType, ticketType)
+                .set(CaseInvoice::getIssuedAt, request.issuedAt())
+                .set(CaseInvoice::getInvoiceStatus, CaseApplicationRules.INVOICE_ISSUED)
+                .set(CaseInvoice::getRevision, request.revision() + 1)
+                .set(CaseInvoice::getUpdateBy, context.getUsername())
+                .set(CaseInvoice::getUpdateTime, updatedAt));
+        } catch (DuplicateKeyException duplicate) {
+            throw new IllegalArgumentException("该发票号码已被使用", duplicate);
+        }
+        if (updated != 1) throw new IllegalArgumentException("发票申请已更新，请刷新后重试");
+
+        invoice.setInvoiceNumber(invoiceNumber);
+        invoice.setTicketType(ticketType);
+        invoice.setIssuedAt(request.issuedAt());
+        invoice.setInvoiceStatus(CaseApplicationRules.INVOICE_ISSUED);
+        invoice.setRevision(request.revision() + 1);
+        saveIssueInfoAction(row, invoice, context, updatedAt);
+        updateCaseRevision(row, context);
+        return detailVO(invoice, row, context);
+    }
+
+    @Override
+    @Transactional(rollbackFor=Exception.class)
+    public CaseInvoiceVO confirmAllocation(CaseInvoiceRequest.ConfirmAllocation request, RequestContext context) {
+        // 先按分配记录定位案件，再按案件锁定顺序重新读取分配，避免绕过案件权限或并发确认。
+        CaseInvoiceAllocation initial = allocationMapper.selectOne(new LambdaQueryWrapper<CaseInvoiceAllocation>()
+                .eq(CaseInvoiceAllocation::getId, request.id())
+                .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
+                .eq(CaseInvoiceAllocation::getDeleteFlag, 0));
+        if (initial == null) throw new IllegalArgumentException("发票分配不存在或无权访问");
+        CaseRecord row = access.require(initial.getCaseId(), context, true, null);
+        CaseInvoice invoice = requireInvoice(initial.getInvoiceId(), context, false);
+        if (!java.util.Objects.equals(invoice.getCaseId(), row.getId())) {
+            throw new IllegalArgumentException("发票分配与案件不匹配");
+        }
+        if (!CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())) {
+            throw new IllegalArgumentException("发票申请已处理，不能继续确认分配");
+        }
+        CaseInvoiceAllocation allocation = allocationMapper.selectOne(new LambdaQueryWrapper<CaseInvoiceAllocation>()
+                .eq(CaseInvoiceAllocation::getId, request.id())
+                .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
+                .eq(CaseInvoiceAllocation::getCaseId, row.getId())
+                .eq(CaseInvoiceAllocation::getInvoiceId, invoice.getId())
+                .eq(CaseInvoiceAllocation::getDeleteFlag, 0)
+                .last("FOR UPDATE"));
+        if (allocation == null) throw new IllegalArgumentException("发票分配不存在或无权访问");
+        if (!java.util.Objects.equals(allocation.getSubjectId(), context.getUserId())) {
+            throw new IllegalArgumentException("仅分配给本人的发票分配可确认");
+        }
+        if (!"pending".equals(allocation.getConsentStatus())) {
+            throw new IllegalArgumentException("该发票分配已确认，请刷新后查看");
+        }
+        boolean rejected = "rejected".equals(request.result());
+        if (!rejected && !"agreed".equals(request.result())) {
+            throw new IllegalArgumentException("无效的确认结果");
+        }
+        String comment = trim(request.comment());
+        if (rejected && comment == null) throw new IllegalArgumentException("请填写拒绝原因");
+        if (comment != null && comment.length() > 1000) throw new IllegalArgumentException("确认意见最多1000字");
+        LocalDateTime confirmedAt = LocalDateTime.now();
+        allocation.setConsentStatus(request.result());
+        allocation.setConsentAt(confirmedAt);
+        allocation.setConsentComment(comment);
+        allocation.setUpdateBy(context.getUsername());
+        allocation.setUpdateTime(confirmedAt);
+        if (allocationMapper.updateById(allocation) != 1) {
+            throw new IllegalArgumentException("发票分配已更新，请刷新后重试");
+        }
+        notifications.completeAllocationConsent(allocation, context);
+        var action = new CaseBusinessAction();
+        action.setId(IdWorker.getIdStr());
+        action.setTenantId(context.getTenantId());
+        action.setCaseId(row.getId());
+        action.setStageCode(CaseRules.STAGE_CLOSING);
+        action.setActionCode("invoice_allocation_" + request.result());
+        action.setActionStatus(request.result());
+        action.setRelatedType("invoice_allocation");
+        action.setRelatedId(allocation.getId());
+        action.setOperatorUserId(context.getUserId());
+        action.setOperatorName(reviewers.operatorName(context));
+        action.setOperatedAt(confirmedAt);
+        action.setRemark(comment);
+        EntityFillUtils.fillAuditFields(action, context, true);
+        actions.insert(action);
+        updateCaseRevision(row, context);
+        return detailVO(invoice, row, context);
+    }
+
+    @Override
+    @Transactional(rollbackFor=Exception.class)
+    public CaseInvoiceAddressVO saveAddress(CaseInvoiceAddressRequest request, RequestContext context) {
+        CaseRecord row = access.require(request.caseId(), context, false, null);
+        requireCanApply(row, context);
+        return addressBook.saveForCurrentUser(request, context);
+    }
+
+    /** 申请入口同时验证权限和可申请状态，避免前端按钮状态成为权限边界。 */
+    private void requireCanApply(CaseRecord row, RequestContext context) {
+        if (!APPLY_STATUSES.contains(row.getCaseStatus())) throw new IllegalArgumentException("案件当前不能申请发票");
+        boolean canEdit = users.getUserPermissionsInCurrentTenant(context.getUserId()).stream()
+                .anyMatch(permission -> CaseRules.EDIT.equals(permission.getPerms()));
+        if (!canEdit) throw new IllegalArgumentException("缺少案件编辑权限");
+        try {
+            access.requireHandler(row, context);
+        } catch (RuntimeException denied) {
+            access.requireAdministrator(context);
+        }
+    }
+
+    /** 收款/取件条件由服务端再次校验，并丢弃不适用状态的字段。 */
+    private void validate(CaseInvoiceRequest.Apply request, CaseRecord row) {
+        if (!APPLY_STATUSES.contains(row.getCaseStatus())) throw new IllegalArgumentException("案件当前不能申请发票");
+        if ("pickup".equals(request.collectionMethod())) {
+            if (!StringUtils.hasText(request.pickupLocation())) throw new IllegalArgumentException("请填写取件地点");
+        } else if (!StringUtils.hasText(request.recipientName()) || !StringUtils.hasText(request.recipientPhone())
+                || !StringUtils.hasText(request.province()) || !StringUtils.hasText(request.city())
+                || !StringUtils.hasText(request.district()) || !StringUtils.hasText(request.detailAddress())) {
+            throw new IllegalArgumentException("请完善快递收件地址");
+        }
+        if (Boolean.TRUE.equals(request.paid()) && (!StringUtils.hasText(request.payer()) || request.paidAt()==null)) {
+            throw new IllegalArgumentException("请填写付款人和付款时间");
+        }
+    }
+
+    /** 分配主体只能来自当前案件有效的办理人员，不能信任客户端提交的姓名或角色。 */
+    private List<CaseInvoiceAllocation> buildAllocations(CaseInvoiceRequest.Apply request, RequestContext context) {
+        if (request.allocations() == null || request.allocations().isEmpty()) {
+            throw new IllegalArgumentException("请至少添加一名分配人员");
+        }
+        if (!"ratio".equals(request.allocationMode()) && !"amount".equals(request.allocationMode())) {
+            throw new IllegalArgumentException("无效的分配方式");
+        }
+        List<MemberSnapshot> members = jdbc.query("""
+                SELECT r.user_id,r.relation_type,
+                       COALESCE(NULLIF(r.user_name_snapshot,''),u.realname,u.username) AS member_name
+                FROM case_user_relation r
+                JOIN sys_user u ON u.id=r.user_id AND u.delete_flag=0 AND u.status=1
+                JOIN sys_user_tenant t ON t.user_id=u.id AND t.tenant_id=r.tenant_id
+                  AND t.delete_flag=0 AND t.status='1'
+                WHERE r.tenant_id=? AND r.case_id=? AND r.delete_flag=0
+                  AND r.relation_type IN ('lead_lawyer','co_lawyer','legal_assistant')
+                """, (rs, index) -> new MemberSnapshot(
+                rs.getString("user_id"), rs.getString("relation_type"), rs.getString("member_name")),
+                context.getTenantId(), request.caseId());
+        Map<String, MemberSnapshot> membersById = new HashMap<>();
+        for (MemberSnapshot member : members) membersById.put(member.id(), member);
+
+        Set<String> selectedIds = new HashSet<>();
+        for (CaseInvoiceRequest.Allocation allocation : request.allocations()) {
+            if (allocation == null || !StringUtils.hasText(allocation.subjectId())
+                    || !selectedIds.add(allocation.subjectId())) {
+                throw new IllegalArgumentException("分配人员不能为空且不能重复");
+            }
+            if (!membersById.containsKey(allocation.subjectId())) {
+                throw new IllegalArgumentException("分配人员必须是本案有效的主办律师、协办律师或律师助理");
+            }
+        }
+
+        BigDecimal invoiceAmount = request.amount().setScale(2, RoundingMode.UNNECESSARY);
+        List<BigDecimal> ratios = new ArrayList<>(request.allocations().size());
+        List<BigDecimal> amounts = new ArrayList<>(request.allocations().size());
+        if ("ratio".equals(request.allocationMode())) {
+            BigDecimal ratioTotal = BigDecimal.ZERO;
+            for (CaseInvoiceRequest.Allocation allocation : request.allocations()) {
+                if (allocation.ratio() == null || allocation.amount() != null) {
+                    throw new IllegalArgumentException("比例分配请填写比例，不能同时填写分配金额");
+                }
+                BigDecimal ratio = allocation.ratio().setScale(4, RoundingMode.UNNECESSARY);
+                if (ratio.signum() <= 0) {
+                    throw new IllegalArgumentException("每位分配人员的分配比例必须大于0");
+                }
+                ratios.add(ratio);
+                ratioTotal = ratioTotal.add(ratio);
+            }
+            if (ratioTotal.compareTo(ONE_HUNDRED) != 0) {
+                throw new IllegalArgumentException("分配比例合计必须为100%");
+            }
+            int balancingIndex = largestIndex(ratios);
+            BigDecimal amountTotal = BigDecimal.ZERO;
+            for (int index = 0; index < ratios.size(); index++) {
+                if (index == balancingIndex) {
+                    amounts.add(null);
+                    continue;
+                }
+                BigDecimal amount = invoiceAmount.multiply(ratios.get(index))
+                        .divide(ONE_HUNDRED, 2, RoundingMode.HALF_UP);
+                amounts.add(amount);
+                amountTotal = amountTotal.add(amount);
+            }
+            amounts.set(balancingIndex, invoiceAmount.subtract(amountTotal).setScale(2, RoundingMode.UNNECESSARY));
+            if (amounts.stream().anyMatch(amount -> amount == null || amount.signum() <= 0)) {
+                throw new IllegalArgumentException("每位分配人员的分配金额至少为0.01元");
+            }
+        } else {
+            BigDecimal amountTotal = BigDecimal.ZERO;
+            for (CaseInvoiceRequest.Allocation allocation : request.allocations()) {
+                if (allocation.amount() == null || allocation.ratio() != null) {
+                    throw new IllegalArgumentException("金额分配请填写分配金额，不能同时填写分配比例");
+                }
+                BigDecimal amount = allocation.amount().setScale(2, RoundingMode.UNNECESSARY);
+                if (amount.signum() <= 0) {
+                    throw new IllegalArgumentException("每位分配人员的分配金额必须大于0");
+                }
+                amounts.add(amount);
+                amountTotal = amountTotal.add(amount);
+            }
+            if (amountTotal.compareTo(invoiceAmount) != 0) {
+                throw new IllegalArgumentException("分配金额合计必须等于发票金额");
+            }
+            int balancingIndex = largestIndex(amounts);
+            BigDecimal ratioTotal = BigDecimal.ZERO;
+            for (int index = 0; index < amounts.size(); index++) {
+                if (index == balancingIndex) {
+                    ratios.add(null);
+                    continue;
+                }
+                BigDecimal ratio = amounts.get(index).multiply(ONE_HUNDRED)
+                        .divide(invoiceAmount, 4, RoundingMode.DOWN);
+                ratios.add(ratio);
+                ratioTotal = ratioTotal.add(ratio);
+            }
+            ratios.set(balancingIndex, ONE_HUNDRED.subtract(ratioTotal).setScale(4, RoundingMode.UNNECESSARY));
+        }
+
+        List<CaseInvoiceAllocation> result = new ArrayList<>(request.allocations().size());
+        for (int index = 0; index < request.allocations().size(); index++) {
+            CaseInvoiceRequest.Allocation input = request.allocations().get(index);
+            MemberSnapshot member = membersById.get(input.subjectId());
+            BigDecimal amount = amounts.get(index);
+            var allocation = new CaseInvoiceAllocation();
+            allocation.setSubjectType(member.relationType());
+            allocation.setSubjectId(member.id());
+            allocation.setSubjectName(member.name());
+            allocation.setAllocationRatio(ratios.get(index));
+            allocation.setAllocationAmount(amount);
+            allocation.setPayableTotal(amount);
+            allocation.setReservePayable(amount.multiply(RESERVE_RATE).setScale(2, RoundingMode.HALF_UP));
+            allocation.setReservePaid(new BigDecimal("0.00"));
+            allocation.setConsentStatus("pending");
+            result.add(allocation);
+        }
+        return result;
+    }
+
+    private int largestIndex(List<BigDecimal> values) {
+        int largest = 0;
+        for (int index = 1; index < values.size(); index++) {
+            if (values.get(index).compareTo(values.get(largest)) > 0) largest = index;
+        }
+        return largest;
+    }
+
+    private Map<String, List<CaseInvoiceAllocationVO>> allocationVOs(
+            List<String> invoiceIds, String caseId, RequestContext context) {
+        if (invoiceIds.isEmpty()) return Map.of();
+        var query = new LambdaQueryWrapper<CaseInvoiceAllocation>()
+                .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
+                .in(CaseInvoiceAllocation::getInvoiceId, invoiceIds)
+                .eq(CaseInvoiceAllocation::getDeleteFlag, 0)
+                .orderByAsc(CaseInvoiceAllocation::getCreateTime)
+                .orderByAsc(CaseInvoiceAllocation::getId);
+        if (isLimitedAllocationViewer(caseId, context)) {
+            query.eq(CaseInvoiceAllocation::getSubjectId, context.getUserId());
+        }
+        List<CaseInvoiceAllocation> invoiceAllocations = allocationMapper.selectList(query);
+        if (invoiceAllocations.isEmpty()) return Map.of();
+        List<String> allocatedInvoiceIds = invoiceAllocations.stream()
+                .map(CaseInvoiceAllocation::getInvoiceId).distinct().toList();
+        Map<String, CaseInvoice> invoicesById = new HashMap<>();
+        invoices.selectList(new LambdaQueryWrapper<CaseInvoice>()
+                        .eq(CaseInvoice::getTenantId, context.getTenantId())
+                        .eq(CaseInvoice::getCaseId, caseId)
+                        .in(CaseInvoice::getId, allocatedInvoiceIds)
+                        .eq(CaseInvoice::getDeleteFlag, 0))
+                .forEach(invoice -> invoicesById.put(invoice.getId(), invoice));
+        Map<String, BigDecimal> voidAmounts = completedVoidAmounts(allocatedInvoiceIds, caseId, context);
+        Map<String, List<CaseInvoiceAllocationVO>> result = new HashMap<>();
+        invoiceAllocations.forEach(allocation -> {
+            CaseInvoice invoice = invoicesById.get(allocation.getInvoiceId());
+            BigDecimal reservePayable = effectiveReservePayable(invoice, allocation.getReservePayable(),
+                    voidAmounts.get(allocation.getInvoiceId()));
+            result.computeIfAbsent(allocation.getInvoiceId(), key -> new ArrayList<>())
+                    .add(allocationVO(allocation, context, reservePayable));
+        });
+        return result;
+    }
+
+    private Map<String, BigDecimal> completedVoidAmounts(List<String> invoiceIds, String caseId,
+                                                         RequestContext context) {
+        Map<String, BigDecimal> result = new HashMap<>();
+        if (invoiceIds.isEmpty()) return result;
+        MapSqlParameterSource parameters = new MapSqlParameterSource()
+                .addValue("tenantId", context.getTenantId())
+                .addValue("caseId", caseId)
+                .addValue("invoiceIds", invoiceIds);
+        new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT invoice_id,SUM(void_amount) AS void_amount
+                FROM case_finance_transaction
+                WHERE tenant_id=:tenantId AND case_id=:caseId AND invoice_id IN (:invoiceIds)
+                  AND transaction_type IN ('invoice_void','invoice_refund')
+                  AND approval_status='approved' AND settlement_status='completed' AND delete_flag=0
+                GROUP BY invoice_id
+                """, parameters, rs -> {
+            result.put(rs.getString("invoice_id"), rs.getBigDecimal("void_amount"));
+        });
+        return result;
+    }
+
+    private BigDecimal effectiveReservePayable(CaseInvoice invoice, BigDecimal originalReserve,
+                                               BigDecimal voidedAmount) {
+        if (originalReserve == null) return BigDecimal.ZERO;
+        if (invoice == null || invoice.getInvoiceAmount() == null || invoice.getInvoiceAmount().signum() <= 0
+                || voidedAmount == null || voidedAmount.signum() <= 0) return originalReserve;
+        BigDecimal remainingAmount = invoice.getInvoiceAmount().subtract(voidedAmount).max(BigDecimal.ZERO);
+        return originalReserve.multiply(remainingAmount)
+                .divide(invoice.getInvoiceAmount(), 2, RoundingMode.HALF_UP);
+    }
+
+    private CaseInvoiceAllocationVO allocationVO(CaseInvoiceAllocation allocation, RequestContext context,
+                                                 BigDecimal reservePayable) {
+        var result = new CaseInvoiceAllocationVO();
+        result.setId(allocation.getId());
+        result.setCaseId(allocation.getCaseId());
+        result.setInvoiceId(allocation.getInvoiceId());
+        result.setSubjectType(allocation.getSubjectType());
+        result.setSubjectId(allocation.getSubjectId());
+        result.setSubjectName(allocation.getSubjectName());
+        result.setAllocationRatio(allocation.getAllocationRatio());
+        result.setAllocationAmount(allocation.getAllocationAmount());
+        result.setPayableTotal(allocation.getPayableTotal());
+        result.setReservePayable(reservePayable);
+        result.setReservePaid(allocation.getReservePaid());
+        result.setConsentStatus(allocation.getConsentStatus());
+        result.setConsentAt(allocation.getConsentAt());
+        result.setConsentComment(allocation.getConsentComment());
+        result.setCanConfirm(context.getUserId().equals(allocation.getSubjectId())
+                && "pending".equals(allocation.getConsentStatus()));
+        return result;
+    }
+
+    /** 发票卡片已收金额仅计入该票关联且审核、结算均完成的收款。 */
+    private Map<String, BigDecimal> receivedAmounts(List<String> invoiceIds, String caseId, RequestContext context) {
+        if (invoiceIds.isEmpty()) return Map.of();
+        MapSqlParameterSource parameters = new MapSqlParameterSource()
+                .addValue("tenantId", context.getTenantId())
+                .addValue("caseId", caseId)
+                .addValue("invoiceIds", invoiceIds);
+        Map<String, BigDecimal> result = new HashMap<>();
+        new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT invoice_id,SUM(CASE
+                    WHEN transaction_type='receipt' THEN amount
+                    WHEN transaction_type IN ('refund','invoice_refund') THEN -amount
+                    ELSE 0 END) AS received_amount
+                FROM case_finance_transaction
+                WHERE tenant_id=:tenantId AND case_id=:caseId AND invoice_id IN (:invoiceIds)
+                  AND transaction_type IN ('receipt','refund','invoice_refund')
+                  AND ((approval_status='approved' AND settlement_status='completed')
+                    OR (settlement_status IS NULL AND transaction_status='confirmed'))
+                  AND delete_flag=0
+                GROUP BY invoice_id
+                """, parameters, rs -> {
+            result.put(rs.getString("invoice_id"), rs.getBigDecimal("received_amount"));
+        });
+        return result;
+    }
+
+    /** 律助、协办律师仅能看本人分配，财务主管、租户管理员及主办律师保留完整分配视图。 */
+    private boolean isLimitedAllocationViewer(String caseId, RequestContext context) {
+        if (reviewers.isFinanceManager(context) || users.isCurrentTenantAdministrator(context.getUserId())) return false;
+        Integer leadCount = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM case_user_relation
+                WHERE tenant_id=? AND case_id=? AND user_id=? AND relation_type='lead_lawyer' AND delete_flag=0
+                """, Integer.class, context.getTenantId(), caseId, context.getUserId());
+        if (leadCount != null && leadCount > 0) return false;
+        Integer limitedCount = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM case_user_relation
+                WHERE tenant_id=? AND case_id=? AND user_id=? AND relation_type IN ('co_lawyer','legal_assistant')
+                  AND delete_flag=0
+                """, Integer.class, context.getTenantId(), caseId, context.getUserId());
+        return limitedCount != null && limitedCount > 0;
+    }
+
+    /** 单笔查询同时限定租户及逻辑删除状态，ID本身不构成访问授权。 */
+    private CaseInvoice requireInvoice(String id,RequestContext context,boolean lock) {
+        var query=new LambdaQueryWrapper<CaseInvoice>().eq(CaseInvoice::getId,id)
+                .eq(CaseInvoice::getTenantId,context.getTenantId()).eq(CaseInvoice::getDeleteFlag,0);
+        if (lock) query.last("FOR UPDATE");
+        CaseInvoice invoice=invoices.selectOne(query);
+        if (invoice==null) throw new IllegalArgumentException("发票申请不存在或无权访问");
+        return invoice;
+    }
+
+    /** 完整证件号仅申请人和财务审核主管可读，普通案件可见用户不获得额外证件信息。 */
+    private CaseInvoiceVO detailVO(CaseInvoice invoice,CaseRecord row,RequestContext context) {
+        var result=toVO(invoice);
+        result.setCaseNo(row.getCaseNo()); result.setCaseTitle(row.getCaseTitle());
+        boolean finance = reviewers.isFinanceManager(context);
+        List<CaseInvoiceAllocationVO> visibleAllocations = allocationVOs(List.of(invoice.getId()), row.getId(), context)
+                .getOrDefault(invoice.getId(), List.of());
+        if (!CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())) {
+            visibleAllocations.forEach(allocation -> allocation.setCanConfirm(false));
+        }
+        result.setAllocations(visibleAllocations);
+        result.setCanConfirmAllocation(CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())
+                && visibleAllocations.stream()
+                .anyMatch(allocation -> Boolean.TRUE.equals(allocation.getCanConfirm())
+                        && context.getUserId().equals(allocation.getSubjectId())));
+        result.setReceivableAmount(invoice.getInvoiceAmount());
+        result.setReceivedAmount(receivedAmounts(List.of(invoice.getId()), invoice.getCaseId(), context)
+                .getOrDefault(invoice.getId(), BigDecimal.ZERO.setScale(2)));
+        if (context.getUserId().equals(invoice.getApplicantUserId()) || finance) result.setIdentityNumber(invoice.getIdentityNumber());
+        result.setCanReview(CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())
+                && !CaseRules.CANCELED.equals(row.getCaseStatus())
+                && !CaseRules.isReadOnlyCaseStatus(row.getCaseStatus()) && finance);
+        result.setCanEditIssueInfo(canEditIssueInfo(invoice, finance)
+                && !CaseRules.CANCELED.equals(row.getCaseStatus()));
+        return result;
+    }
+
+    /** 只向当前租户财务主管开放审核通过或已开票记录的开票信息维护能力。 */
+    private boolean canEditIssueInfo(CaseInvoice invoice, boolean finance) {
+        return finance
+                && (CaseApplicationRules.APPROVED.equals(invoice.getInvoiceStatus())
+                || CaseApplicationRules.INVOICE_ISSUED.equals(invoice.getInvoiceStatus()));
+    }
+
+    /** 将开票信息登记和更正写入案件业务审计记录。 */
+    private void saveIssueInfoAction(CaseRecord row, CaseInvoice invoice, RequestContext context, LocalDateTime updatedAt) {
+        var action = new CaseBusinessAction();
+        action.setId(IdWorker.getIdStr());
+        action.setTenantId(context.getTenantId());
+        action.setCaseId(row.getId());
+        action.setStageCode(CaseRules.STAGE_CLOSING);
+        action.setActionCode(CaseRules.ACTION_INVOICE_ISSUE_INFO_UPDATE);
+        action.setActionStatus(invoice.getInvoiceStatus());
+        action.setRelatedType("invoice");
+        action.setRelatedId(invoice.getId());
+        action.setOperatorUserId(context.getUserId());
+        action.setOperatorName(reviewers.operatorName(context));
+        action.setOperatedAt(updatedAt);
+        action.setRemark("财务主管登记或更新开票信息");
+        EntityFillUtils.fillAuditFields(action, context, true);
+        actions.insert(action);
+    }
+
+    /** 审核通过时已同步登记开票信息，因此通过审核与开票记为同一业务事实。 */
+    private void saveReviewAction(CaseRecord row,CaseInvoice invoice,boolean rejected,RequestContext context) {
+        var action=new CaseBusinessAction();
+        action.setId(IdWorker.getIdStr()); action.setTenantId(context.getTenantId()); action.setCaseId(row.getId());
+        action.setStageCode(CaseRules.STAGE_CLOSING);
+        action.setActionCode(rejected ? CaseApplicationRules.INVOICE_REJECT : CaseApplicationRules.INVOICE_APPROVE);
+        action.setActionStatus(invoice.getInvoiceStatus()); action.setRelatedType("invoice"); action.setRelatedId(invoice.getId());
+        action.setOperatorUserId(context.getUserId()); action.setOperatorName(invoice.getReviewerName());
+        action.setOperatedAt(invoice.getReviewedAt()); action.setRemark(invoice.getReviewComment());
+        EntityFillUtils.fillAuditFields(action,context,true);
+        actions.insert(action);
+    }
+
+    /** 发票号码在当前租户有效发票中唯一，数据库唯一索引仍负责并发兜底。 */
+    private void requireUniqueInvoiceNumber(CaseInvoice invoice, RequestContext context, String invoiceNumber) {
+        Long duplicateCount = invoices.selectCount(new LambdaQueryWrapper<CaseInvoice>()
+                .eq(CaseInvoice::getTenantId, context.getTenantId())
+                .eq(CaseInvoice::getInvoiceNumber, invoiceNumber)
+                .ne(CaseInvoice::getId, invoice.getId())
+                .eq(CaseInvoice::getDeleteFlag, 0));
+        if (duplicateCount != null && duplicateCount > 0) {
+            throw new IllegalArgumentException("该发票号码已被使用");
+        }
+    }
+
+    /** 发票号码允许业务侧输入空格，但保存前会去除首尾空格并限制数据库字段长度。 */
+    private String normalizeInvoiceNumber(String invoiceNumber) {
+        String normalized = trim(invoiceNumber);
+        if (normalized == null) throw new IllegalArgumentException("请填写发票号码");
+        if (normalized.length() > 100) throw new IllegalArgumentException("发票号码最多100个字符");
+        return normalized;
+    }
+
+    /** 票据类型沿用个人与单位两个稳定编码，避免前后端自行解释自由文本。 */
+    private String normalizeTicketType(String ticketType) {
+        String normalized = trim(ticketType);
+        if (!"personal".equals(normalized) && !"company".equals(normalized)) {
+            throw new IllegalArgumentException("请选择有效的票据类型");
+        }
+        return normalized;
+    }
+
+    /** 案件已加锁仍保留版本谓词，使旧客户端下一次提交明确失败。 */
+    private void updateCaseRevision(CaseRecord row,RequestContext context) {
+        long previous=row.getRevision();
+        LocalDateTime updatedAt=LocalDateTime.now();
+        int updated=records.update(null,new LambdaUpdateWrapper<CaseRecord>()
+                .eq(CaseRecord::getId,row.getId()).eq(CaseRecord::getTenantId,context.getTenantId())
+                .eq(CaseRecord::getRevision,previous).eq(CaseRecord::getDeleteFlag,0)
+                .set(CaseRecord::getRevision,previous+1).set(CaseRecord::getUpdateBy,context.getUsername())
+                .set(CaseRecord::getUpdateTime,updatedAt));
+        if (updated!=1) throw new IllegalArgumentException("案件已更新，请刷新后重试");
+        row.setRevision(previous+1);
+    }
+
+    private CaseInvoiceVO toVO(CaseInvoice invoice) {
+        var result = new CaseInvoiceVO();
+        result.setId(invoice.getId()); result.setCaseId(invoice.getCaseId());
+        result.setInvoiceTitle(invoice.getInvoiceTitle()); result.setInvoiceNumber(invoice.getInvoiceNumber());
+        result.setInvoiceType(invoice.getInvoiceType()); result.setTicketType(invoice.getTicketType());
+        result.setCollectionMethod(invoice.getCollectionMethod()); result.setServiceItem(invoice.getServiceItem());
+        result.setPartyId(invoice.getPartyId());
+        result.setGeneralTaxpayer(invoice.getGeneralTaxpayer()); result.setContactAddress(invoice.getContactAddress());
+        result.setContactPhone(invoice.getContactPhone()); result.setQuantity(invoice.getQuantity());
+        result.setUnit(invoice.getUnit()); result.setSpecification(invoice.getSpecification());
+        result.setPaid(invoice.getPaid()); result.setPayer(invoice.getPayer()); result.setPaidAt(invoice.getPaidAt());
+        result.setEmail(invoice.getEmail()); result.setContractId(invoice.getContractId());
+        result.setPickupLocation(invoice.getPickupLocation()); result.setRecipientName(invoice.getRecipientName());
+        result.setRecipientPhone(invoice.getRecipientPhone()); result.setProvince(invoice.getProvince());
+        result.setCity(invoice.getCity()); result.setDistrict(invoice.getDistrict());
+        result.setDetailAddress(invoice.getDetailAddress()); result.setPostalCode(invoice.getPostalCode());
+        result.setFinanceRemark(invoice.getFinanceRemark()); result.setInvoiceStatus(invoice.getInvoiceStatus());
+        result.setRevision(invoice.getRevision()); result.setReviewerUserId(invoice.getReviewerUserId());
+        result.setReviewerName(invoice.getReviewerName()); result.setReviewedAt(invoice.getReviewedAt());
+        result.setReviewComment(invoice.getReviewComment()); result.setCanReview(false);
+        result.setInvoiceAmount(invoice.getInvoiceAmount()); result.setReceivableAmount(invoice.getInvoiceAmount());
+        result.setAllocationMode(invoice.getAllocationMode());
+        result.setAppliedAt(invoice.getAppliedAt());
+        result.setIssuedAt(invoice.getIssuedAt()); result.setVoidedAt(invoice.getVoidedAt());
+        result.setApplicantUserId(invoice.getApplicantUserId()); result.setApplicantName(invoice.getApplicantName());
+        result.setFileRelationId(invoice.getFileRelationId()); result.setRemark(invoice.getRemark());
+        result.setCreateBy(invoice.getCreateBy()); result.setCreateTime(invoice.getCreateTime());
+        result.setUpdateBy(invoice.getUpdateBy()); result.setUpdateTime(invoice.getUpdateTime());
+        return result;
+    }
+
+    private String trim(String value) {
+        if (value == null) return null;
+        String result = value.trim();
+        return result.isEmpty() ? null : result;
+    }
+
+    private record PartyIdentity(String name, String type, String idNo, String creditCode) {}
+    private record MemberSnapshot(String id, String relationType, String name) {}
+}

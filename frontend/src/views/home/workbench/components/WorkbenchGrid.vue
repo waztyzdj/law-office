@@ -6,6 +6,7 @@ import type {
 } from '#/api/home/workbench';
 import type { CSSProperties } from 'vue';
 import type {
+  WorkbenchCaseOpenPayload,
   WorkbenchQuickEntryActionPayload,
   WorkbenchQuickEntryDraftChange,
   WorkbenchQuickEntrySortSavePayload,
@@ -58,6 +59,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   hide: [card: WorkbenchLayoutCard];
   layoutChange: [cards: WorkbenchLayoutCard[]];
+  openCaseItem: [payload: WorkbenchCaseOpenPayload];
   openMessageItem: [payload: { card: WorkbenchLayoutCard; item: WorkbenchCardItem }];
   openWorkflowItem: [payload: { card: WorkbenchLayoutCard; item: WorkbenchCardItem }];
   quickEntryAdd: [payload: WorkbenchQuickEntryActionPayload];
@@ -375,6 +377,7 @@ onBeforeUnmount(() => {
         :error="cardStates[card.cardCode]?.error"
         :loading="cardStates[card.cardCode]?.loading"
         :quick-entry-draft-change="quickEntryDraftChange"
+        @open-case-item="$emit('openCaseItem', $event)"
         @open-message-item="$emit('openMessageItem', $event)"
         @open-workflow-item="$emit('openWorkflowItem', $event)"
         @quick-entry-add="$emit('quickEntryAdd', $event)"

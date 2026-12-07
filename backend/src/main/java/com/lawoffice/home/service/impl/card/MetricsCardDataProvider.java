@@ -1,5 +1,7 @@
 package com.lawoffice.home.service.impl.card;
 
+import com.lawoffice.casefile.service.ICasePageService;
+import com.lawoffice.casefile.service.ICaseTodoService;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.home.constant.HomeWorkbenchConstants;
 import com.lawoffice.home.entity.WorkbenchCard;
@@ -20,10 +22,15 @@ public class MetricsCardDataProvider extends AbstractWorkbenchCardDataProvider i
 
     private final IRuntimeService runtimeService;
     private final IMessageService messageService;
+    private final ICaseTodoService caseTodos;
+    private final ICasePageService casePages;
 
-    public MetricsCardDataProvider(IRuntimeService runtimeService, IMessageService messageService) {
+    public MetricsCardDataProvider(IRuntimeService runtimeService, IMessageService messageService,
+            ICaseTodoService caseTodos, ICasePageService casePages) {
         this.runtimeService = runtimeService;
         this.messageService = messageService;
+        this.caseTodos = caseTodos;
+        this.casePages = casePages;
     }
 
     @Override
@@ -35,33 +42,30 @@ public class MetricsCardDataProvider extends AbstractWorkbenchCardDataProvider i
     public WorkbenchCardDataVO loadData(WorkbenchCardDataReq req, WorkbenchCard card, RequestContext context) {
         long todoTotal = todoTotal(context);
         long doneTotal = doneTotal(context);
-        long ccTotal = ccTotal(context);
+        long caseTotal = casePages.countMine(context);
         long messageTotal = messageTotal(context);
 
         WorkbenchCardDataVO vo = emptyData(card);
         vo.getSummary().put("todoTotal", todoTotal);
         vo.getSummary().put("doneTotal", doneTotal);
-        vo.getSummary().put("ccTotal", ccTotal);
+        vo.getSummary().put("caseTotal", caseTotal);
         vo.getSummary().put("messageTotal", messageTotal);
         vo.setItems(List.of(
-                metricItem("todoTotal", "我的待办", todoTotal, "/workflow/todo", "blue", "lucide:check-square"),
-                metricItem("doneTotal", "我的已办", doneTotal, "/workflow/done", "indigo", "lucide:check-check"),
-                metricItem("ccTotal", "我的抄送", ccTotal, "/workflow/cc", "cyan", "lucide:send"),
-                metricItem("messageTotal", "我的消息", messageTotal, "/message/inbox", "orange", "lucide:bell")
+                metricItem("todoTotal", "我的待办", todoTotal, "/case-approval/todo", "blue", "lucide:check-square"),
+                metricItem("doneTotal", "我的已办", doneTotal, "/case-approval/done", "indigo", "lucide:check-check"),
+                metricItem("caseTotal", "我的案件", caseTotal,
+                        "/case/management?scope=mine", "cyan", "lucide:briefcase-business"),
+                metricItem("messageTotal", "我的消息", messageTotal, "/message-center?tab=inbox", "orange", "lucide:bell")
         ));
         return vo;
     }
 
     private long todoTotal(RequestContext context) {
-        return runtimeService.countTodoTasks(context);
+        return runtimeService.countTodoTasks(context) + caseTodos.count(false, context);
     }
 
     private long doneTotal(RequestContext context) {
-        return runtimeService.countDoneTasks(context);
-    }
-
-    private long ccTotal(RequestContext context) {
-        return runtimeService.countCcRecords(null, context);
+        return runtimeService.countDoneTasks(context) + caseTodos.count(true, context);
     }
 
     private long messageTotal(RequestContext context) {

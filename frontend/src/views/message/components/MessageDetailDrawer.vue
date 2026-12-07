@@ -9,7 +9,9 @@ import type { LocationQueryRaw } from 'vue-router';
 import { computed, nextTick, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
+import { useAccess } from '@vben/access';
 import { useVbenDrawer } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 import { DownloadOutlined, PaperClipOutlined } from '@ant-design/icons-vue';
 
 import {
@@ -22,11 +24,14 @@ import {
   message,
 } from 'ant-design-vue';
 
+import { isCaseApplicationRequestType } from '#/api/case/todo';
 import {
   downloadMessageAttachment,
   getInboxMessageDetail,
   getSentMessageDetail,
 } from '#/api/message/message';
+import { permissionCodes } from '#/constants/permissions';
+import CaseDetailDrawer from '#/views/case/management/components/CaseDetailDrawer.vue';
 import WorkflowRuntimeFormDrawer from '#/views/workflow/runtime/components/WorkflowRuntimeFormDrawer.vue';
 
 import {
@@ -45,11 +50,20 @@ interface DetailPayload {
 }
 
 const router = useRouter();
+const emit = defineEmits<{ caseChanged: [] }>();
+const { hasAccessByCodes, hasAccessByRoles } = useAccess();
+const user = useUserStore();
+const canEditCase = computed(() => hasAccessByCodes([permissionCodes.case.edit]));
+const canManageCase = computed(() => {
+  const tenant = user.userInfo?.tenantId;
+  return canEditCase.value && !!tenant && hasAccessByRoles([tenant === '0' ? 'ADMIN' : `ADMIN_${tenant}`]);
+});
 const loading = ref(false);
 const detail = ref<MessageDetailInfo>({});
 const downloadingFileIds = ref<string[]>([]);
 const mode = ref<DetailMode>('inbox');
 const workflowDrawerRef = ref<InstanceType<typeof WorkflowRuntimeFormDrawer>>();
+const caseDrawerRef = ref<InstanceType<typeof CaseDetailDrawer>>();
 const expiredTodoNotice = '该待办已被处理或已失效，当前为流程详情。';
 
 const drawerTitle = computed(() => detail.value.title || '消息详情');
@@ -131,7 +145,11 @@ function isWorkflowTodoAction(action: MessageActionInfo, path: string) {
 }
 
 function isWorkflowDetailAction(action: MessageActionInfo) {
-  return action.bizType === 'workflow_cc' || action.bizType === 'workflow_result';
+  return (
+    action.bizType === 'workflow_cc' ||
+    action.bizType === 'workflow_result' ||
+    action.bizType === 'workflow_withdraw'
+  );
 }
 
 function getActionBizType() {
@@ -183,6 +201,27 @@ async function openWorkflowDetail(query?: LocationQueryRaw) {
   await workflowDrawerRef.value?.open({ instanceId, mode: 'detail' });
 }
 
+async function openCaseDetail(query?: LocationQueryRaw) {
+  const caseId = getRouteQueryValue(query?.caseId);
+  if (!caseId) {
+    message.warning('缺少案件详情参数');
+    return;
+  }
+  if (!canEditCase.value && !hasAccessByCodes([permissionCodes.case.view])) {
+    message.warning('当前账号没有案件访问权限');
+    return;
+  }
+  // 消息动作的 bizId 是阶段实例ID；案件详情只使用服务端给出的 caseId。
+  drawerApi.close();
+  await nextTick();
+  const requestType = getRouteQueryValue(query?.requestType);
+  caseDrawerRef.value?.open(caseId, {
+    finance: query?.tab === 'finance', receiptId: getRouteQueryValue(query?.receiptId),
+    requestType: isCaseApplicationRequestType(requestType) ? requestType : undefined,
+    requestId: getRouteQueryValue(query?.requestId),
+  });
+}
+
 function openExternal(url?: string, newWindow = true) {
   if (!url) {
     message.warning('链接为空');
@@ -197,6 +236,15 @@ async function openInternal(action: MessageActionInfo) {
     return;
   }
   const query = parseRouteQuery(action.routeQuery);
+  if (
+    action.routePath === '/case/management' &&
+    (query?.caseId || query?.requestId ||
+      action.bizType === 'case_risk_review' ||
+      action.bizType === 'case_contract_review')
+  ) {
+    await openCaseDetail(query);
+    return;
+  }
   if (isWorkflowTodoAction(action, action.routePath)) {
     await openWorkflowTodoDetail(query);
     return;
@@ -390,6 +438,12 @@ defineExpose({
       </div>
     </Spin>
   </Drawer>
+  <CaseDetailDrawer
+    ref="caseDrawerRef"
+    :can-edit="canEditCase"
+    :can-manage="canManageCase"
+    @changed="emit('caseChanged')"
+  />
   <WorkflowRuntimeFormDrawer ref="workflowDrawerRef" />
 </template>
 

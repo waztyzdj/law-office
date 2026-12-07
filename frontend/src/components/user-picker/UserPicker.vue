@@ -19,6 +19,8 @@ interface Props {
   excludeUserIds?: string[];
   maxCount?: number;
   mode?: UserPickerMode;
+  /** 调用方已有所选用户名称时，直接用其回显，打开选择窗口时再加载候选人。 */
+  selectedOptions?: UserInfo[];
   orgOnly?: boolean;
   placeholder?: string;
   value?: UserPickerValue;
@@ -49,7 +51,7 @@ const selectedLabels = computed(() => selectedUsers.value.map(formatUserLabel));
 const displayText = computed(() => selectedLabels.value.join('、'));
 
 watch(
-  () => props.value,
+  [() => props.value, () => props.selectedOptions],
   () => {
     syncSelectedUsersFromValue();
   },
@@ -57,7 +59,7 @@ watch(
 );
 
 onMounted(async () => {
-  allUsers.value = await listPickerUsers();
+  if (!props.selectedOptions) allUsers.value = await listPickerUsers();
   syncSelectedUsersFromValue();
 });
 
@@ -75,8 +77,9 @@ function toEmitValue(users: UserInfo[]): UserPickerValue {
 
 function syncSelectedUsersFromValue() {
   const ids = normalizeValue(props.value);
+  const options = props.selectedOptions ?? allUsers.value;
   selectedUsers.value = ids
-    .map((id) => allUsers.value.find((user) => user.id === id) || ({ id } as UserInfo))
+    .map((id) => options.find((user) => user.id === id) || ({ id } as UserInfo))
     .filter((user) => user.id);
 }
 

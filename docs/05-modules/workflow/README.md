@@ -4,6 +4,8 @@
 
 ## 审批中心
 
+审批中心“我的待办”和“我的已办”仅展示工作流任务。案件生命周期审核与收款事项由“案件审批”菜单下的待办、已办页面展示，工作台可以聚合两类事项。
+
 - 一期设计文档：[approval-center-phase1-design.md](approval-center-phase1-design.md)
 - 二期设计文档：[approval-center-phase2-design.md](approval-center-phase2-design.md)
 - 二期需求明细：[approval-center-phase2-requirements.md](approval-center-phase2-requirements.md)

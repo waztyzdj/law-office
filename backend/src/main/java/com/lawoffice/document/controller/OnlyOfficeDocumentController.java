@@ -9,6 +9,7 @@ import com.lawoffice.document.dto.OnlyOfficeHistoryFileContent;
 import com.lawoffice.document.req.DocumentIdReq;
 import com.lawoffice.document.req.OnlyOfficePreviewConfigReq;
 import com.lawoffice.document.service.IOnlyOfficeDocumentService;
+import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.system.service.ISysFilesService;
 import com.lawoffice.system.vo.FileUploadVO;
 import com.lawoffice.document.vo.OnlyOfficeHistoryVersionVO;
@@ -63,13 +64,15 @@ public class OnlyOfficeDocumentController {
         OnlyOfficeDownloadContext context = onlyOfficeDocumentService.parseDownloadToken(token);
         try {
             TenantContextHolder.setCurrentTenantId(context.tenantId());
+            RequestContext viewer = RequestContext.builder().tenantId(context.tenantId())
+                    .username(context.username()).userId(context.userId()).build();
             FileUploadVO file = sysFilesService.getFileById(context.fileId());
             String fileName = HttpDownloadUtils.resolveDownloadFileName(file.getFileName());
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(resolveContentType(file.getFileType()));
             response.setHeader("Content-Disposition", HttpDownloadUtils.buildInlineContentDisposition(fileName));
             response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
-            try (InputStream inputStream = sysFilesService.downloadFileContent(context.fileId())) {
+            try (InputStream inputStream = sysFilesService.downloadFileContent(context.fileId(), viewer)) {
                 inputStream.transferTo(response.getOutputStream());
             }
         } finally {
@@ -118,7 +121,7 @@ public class OnlyOfficeDocumentController {
         OnlyOfficeHistoryDownloadContext context = onlyOfficeDocumentService.parseHistoryDownloadToken(token);
         try {
             TenantContextHolder.setCurrentTenantId(context.tenantId());
-            OnlyOfficeHistoryFileContent content = onlyOfficeDocumentService.openHistoryFileContent(context.versionId());
+            OnlyOfficeHistoryFileContent content = onlyOfficeDocumentService.openHistoryFileContent(context);
             String fileName = HttpDownloadUtils.resolveDownloadFileName(content.fileName());
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(resolveContentType(content.fileType()));

@@ -77,7 +77,7 @@ public class WorkflowDownloadServiceImpl implements IWorkflowDownloadService {
     public WorkflowDownloadFile downloadPackage(String processInstanceId, RequestContext context) {
         DownloadContext downloadContext = loadRuntimeDownloadContext(processInstanceId, context);
         byte[] pdfContent = buildPdf(downloadContext);
-        byte[] zipContent = buildPackage(downloadContext, pdfContent);
+        byte[] zipContent = buildPackage(downloadContext, pdfContent, context);
         return new WorkflowDownloadFile(buildBaseFileName(downloadContext.processInstance()) + ".zip",
                 ZIP_CONTENT_TYPE, zipContent);
     }
@@ -86,7 +86,7 @@ public class WorkflowDownloadServiceImpl implements IWorkflowDownloadService {
     public WorkflowDownloadFile downloadArchivePackage(String processInstanceId, RequestContext context) {
         DownloadContext downloadContext = loadArchiveDownloadContext(processInstanceId, context);
         byte[] pdfContent = buildPdf(downloadContext);
-        byte[] zipContent = buildPackage(downloadContext, pdfContent);
+        byte[] zipContent = buildPackage(downloadContext, pdfContent, context);
         return new WorkflowDownloadFile(buildBaseFileName(downloadContext.processInstance()) + ".zip",
                 ZIP_CONTENT_TYPE, zipContent);
     }
@@ -144,13 +144,13 @@ public class WorkflowDownloadServiceImpl implements IWorkflowDownloadService {
         }
     }
 
-    private byte[] buildPackage(DownloadContext downloadContext, byte[] pdfContent) {
+    private byte[] buildPackage(DownloadContext downloadContext, byte[] pdfContent, RequestContext context) {
         try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
                 ZipOutputStream zipOutputStream = new ZipOutputStream(outputStream)) {
             addZipEntry(zipOutputStream, buildBaseFileName(downloadContext.processInstance()) + ".pdf", pdfContent);
             Set<String> usedNames = new HashSet<>();
             for (AttachmentFile attachment : downloadContext.attachments()) {
-                addAttachmentEntry(zipOutputStream, attachment, usedNames);
+                addAttachmentEntry(zipOutputStream, attachment, usedNames, context);
             }
             zipOutputStream.finish();
             return outputStream.toByteArray();
@@ -457,10 +457,10 @@ public class WorkflowDownloadServiceImpl implements IWorkflowDownloadService {
     }
 
     private void addAttachmentEntry(ZipOutputStream zipOutputStream, AttachmentFile attachment,
-            Set<String> usedNames) throws IOException {
+            Set<String> usedNames, RequestContext context) throws IOException {
         String entryName = uniqueZipEntryName("附件/" + attachment.fileName(), usedNames);
         zipOutputStream.putNextEntry(new ZipEntry(entryName));
-        try (InputStream inputStream = sysFilesService.downloadFileContent(attachment.fileId())) {
+        try (InputStream inputStream = sysFilesService.downloadFileContent(attachment.fileId(), context)) {
             inputStream.transferTo(zipOutputStream);
         }
         zipOutputStream.closeEntry();

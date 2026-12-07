@@ -68,10 +68,10 @@ public interface IOnlyOfficeDocumentService {
     /**
      * Open immutable history version content for ONLYOFFICE download.
      *
-     * @param versionId history version id
+     * @param context signed version and viewer context
      * @return stream and metadata; caller must close the stream
      */
-    OnlyOfficeHistoryFileContent openHistoryFileContent(String versionId);
+    OnlyOfficeHistoryFileContent openHistoryFileContent(OnlyOfficeHistoryDownloadContext context);
 
     /**
      * Restore one history version to the current file after checking edit permission.

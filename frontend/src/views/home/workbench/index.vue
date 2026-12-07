@@ -5,6 +5,7 @@ import type {
   WorkbenchQuickEntryInfo,
 } from '#/api/home/workbench';
 import type {
+  WorkbenchCaseOpenPayload,
   WorkbenchQuickEntryActionPayload,
   WorkbenchQuickEntryDraftChange,
   WorkbenchQuickEntrySortSavePayload,
@@ -12,7 +13,9 @@ import type {
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
+import { useAccess } from '@vben/access';
 import { IconifyIcon } from '@vben/icons';
+import { useUserStore } from '@vben/stores';
 
 import { Button, Empty, Spin, message } from 'ant-design-vue';
 
@@ -22,6 +25,8 @@ import {
   saveCurrentWorkbenchQuickEntry,
 } from '#/api/home/workbench';
 import { markWorkflowCcRead } from '#/api/workflow';
+import { permissionCodes } from '#/constants/permissions';
+import CaseDetailDrawer from '#/views/case/management/components/CaseDetailDrawer.vue';
 import MessageDetailDrawer from '#/views/message/components/MessageDetailDrawer.vue';
 import WorkflowRuntimeFormDrawer from '#/views/workflow/runtime/components/WorkflowRuntimeFormDrawer.vue';
 import WorkbenchGrid from './components/WorkbenchGrid.vue';
@@ -40,6 +45,14 @@ const editMode = ref(false);
 const showBackTop = ref(false);
 const draftCards = ref<WorkbenchLayoutCard[]>([]);
 const activeWorkflowCard = ref<WorkbenchLayoutCard>();
+const caseDetailDrawerRef = ref<InstanceType<typeof CaseDetailDrawer>>();
+const { hasAccessByCodes, hasAccessByRoles } = useAccess();
+const user = useUserStore();
+const canEditCase = computed(() => hasAccessByCodes([permissionCodes.case.edit]));
+const canManageCase = computed(() => {
+  const tenant = user.userInfo?.tenantId;
+  return canEditCase.value && !!tenant && hasAccessByRoles([tenant === '0' ? 'ADMIN' : `ADMIN_${tenant}`]);
+});
 const messageDetailDrawerRef = ref<InstanceType<typeof MessageDetailDrawer>>();
 const workflowDrawerRef = ref<InstanceType<typeof WorkflowRuntimeFormDrawer>>();
 const MESSAGE_NOTIFICATION_REFRESH_EVENT =
@@ -77,6 +90,21 @@ const configurableCards = computed(() => {
 
 async function handleRefreshCard(card: WorkbenchLayoutCard) {
   await loadCardData(card);
+}
+
+function handleOpenCaseItem({ caseId, finance, receiptId, requestType, requestId }: WorkbenchCaseOpenPayload) {
+  if (!canEditCase.value && !hasAccessByCodes([permissionCodes.case.view])) {
+    message.warning('当前账号没有案件访问权限');
+    return;
+  }
+  caseDetailDrawerRef.value?.open(caseId, { finance, receiptId, requestType, requestId });
+}
+
+async function handleCaseChanged() {
+  // 审核会同时改变待办、已办和指标计数，相关卡片一起更新。
+  await Promise.all(visibleCards.value
+    .filter((card) => card.cardCode === 'todo' || card.cardCode === 'metrics')
+    .map((card) => loadCardData(card)));
 }
 
 async function handleOpenWorkflowItem(payload: {
@@ -477,6 +505,7 @@ onBeforeUnmount(() => {
         :cards="displayedCards"
         :editable="editMode"
         :quick-entry-draft-change="quickEntryDraftChange"
+        @open-case-item="handleOpenCaseItem"
         @hide="handleHideCard"
         @layout-change="handleGridLayoutChange"
         @open-message-item="handleOpenMessageItem"
@@ -512,7 +541,13 @@ onBeforeUnmount(() => {
       @success="handleQuickEntrySettingsSuccess"
       @submit="handleQuickEntrySettingsSubmit"
     />
-    <MessageDetailDrawer ref="messageDetailDrawerRef" />
+    <MessageDetailDrawer ref="messageDetailDrawerRef" @case-changed="handleCaseChanged" />
+    <CaseDetailDrawer
+      ref="caseDetailDrawerRef"
+      :can-edit="canEditCase"
+      :can-manage="canManageCase"
+      @changed="handleCaseChanged"
+    />
     <WorkflowRuntimeFormDrawer
       ref="workflowDrawerRef"
       @success="handleWorkflowDrawerSuccess"

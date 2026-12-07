@@ -7,6 +7,7 @@ import type {
 import type { Component } from 'vue';
 import type {
   WorkbenchCardOpenPayload,
+  WorkbenchCaseOpenPayload,
   WorkbenchQuickEntryActionPayload,
   WorkbenchQuickEntryDraftChange,
   WorkbenchQuickEntryExpose,
@@ -48,6 +49,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  openCaseItem: [payload: WorkbenchCaseOpenPayload];
   openMessageItem: [payload: WorkbenchCardOpenPayload];
   openWorkflowItem: [payload: WorkbenchCardOpenPayload];
   quickEntryAdd: [payload: WorkbenchQuickEntryActionPayload];
@@ -158,6 +160,7 @@ const {
   openItem,
 } = useWorkbenchCardNavigation({
   card: resolvedCard,
+  onOpenCaseItem: (payload) => emit('openCaseItem', payload),
   onOpenMessageItem: (payload) => emit('openMessageItem', payload),
   onOpenWorkflowItem: (payload) => emit('openWorkflowItem', payload),
   sourceCard,

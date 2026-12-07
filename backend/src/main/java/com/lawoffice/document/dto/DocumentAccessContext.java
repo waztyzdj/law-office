@@ -1,5 +1,7 @@
 package com.lawoffice.document.dto;
 
+import com.lawoffice.framework.dto.RequestContext;
+
 import java.util.List;
 
 /**
@@ -12,4 +14,8 @@ public record DocumentAccessContext(
         List<String> departIds,
         List<String> roleIds,
         DocumentRequestCache cache) {
+
+    public RequestContext toRequestContext() {
+        return RequestContext.builder().username(username).userId(userId).tenantId(tenantId).build();
+    }
 }

@@ -12,6 +12,9 @@ function createBasePermissionCodes(module: string) {
 
 export const permissionCodes = {
   category: createBasePermissionCodes('category'),
+  case: createBasePermissionCodes('case'),
+  caseCause: createBasePermissionCodes('case:cause'),
+  caseProjectType: createBasePermissionCodes('case:project-type'),
   log: createBasePermissionCodes('log'),
   message: createBasePermissionCodes('message'),
   permission: createBasePermissionCodes('permission'),

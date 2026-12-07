@@ -17,6 +17,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import com.lawoffice.home.entity.WorkbenchCard;
+import com.lawoffice.home.mapper.WorkbenchCardMapper;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +33,7 @@ public class TenantDefaultDataSyncServiceImpl implements ITenantDefaultDataSyncS
 
     private static final String SYSTEM_TENANT_ID = "0";
 
+    private final WorkbenchCardMapper workbenchCardMapper;
     private final TenantMapper tenantMapper;
     private final SysDictMapper sysDictMapper;
     private final SysDictItemMapper sysDictItemMapper;
@@ -38,7 +43,8 @@ public class TenantDefaultDataSyncServiceImpl implements ITenantDefaultDataSyncS
             TenantMapper tenantMapper,
             SysDictMapper sysDictMapper,
             SysDictItemMapper sysDictItemMapper,
-            SysCategoryMapper sysCategoryMapper) {
+            SysCategoryMapper sysCategoryMapper, WorkbenchCardMapper workbenchCardMapper) {
+        this.workbenchCardMapper = workbenchCardMapper;
         this.tenantMapper = tenantMapper;
         this.sysDictMapper = sysDictMapper;
         this.sysDictItemMapper = sysDictItemMapper;
@@ -55,7 +61,8 @@ public class TenantDefaultDataSyncServiceImpl implements ITenantDefaultDataSyncS
         String resolvedOperator = resolveOperator(operator);
         syncDefaultDictionariesToTenant(tenantId, resolvedOperator);
         syncDefaultCategoriesToTenant(tenantId, resolvedOperator);
-        log.info("Default dictionary and category data synced to tenant: {}", tenantId);
+        syncDefaultWorkbenchCardsToTenant(tenantId, resolvedOperator);
+        log.info("Default dictionary, category and workbench cards synced to tenant: {}", tenantId);
     }
 
     @Override
@@ -123,6 +130,44 @@ public class TenantDefaultDataSyncServiceImpl implements ITenantDefaultDataSyncS
     public boolean isSystemTenantContext() {
         String tenantId = TenantContextHolder.getCurrentTenantId();
         return !StringUtils.hasText(tenantId) || SYSTEM_TENANT_ID.equals(tenantId);
+    }
+
+    /**
+     * 只补齐缺失编码，包含已删除记录的检查保留租户删除、停用及自定义配置。
+     */
+    private void syncDefaultWorkbenchCardsToTenant(String tenantId, String operator) {
+        List<WorkbenchCard> templates = runWithTenant(SYSTEM_TENANT_ID, () -> workbenchCardMapper.selectList(
+                new LambdaQueryWrapper<WorkbenchCard>().eq(WorkbenchCard::getTenantId, SYSTEM_TENANT_ID)
+                        .eq(WorkbenchCard::getDeleteFlag, 0)));
+        if (templates.isEmpty()) {
+            log.warn("No default workbench card templates found for tenant: {}", tenantId);
+            return;
+        }
+        Set<String> existingCodes = new HashSet<>();
+        runWithTenant(tenantId, () -> workbenchCardMapper.selectList(
+                new LambdaQueryWrapper<WorkbenchCard>().eq(WorkbenchCard::getTenantId, tenantId)))
+                .forEach(card -> existingCodes.add(card.getCardCode()));
+        for (WorkbenchCard source : templates) {
+            if (!StringUtils.hasText(source.getCardCode()) || !existingCodes.add(source.getCardCode())) {
+                continue;
+            }
+            WorkbenchCard target = new WorkbenchCard();
+            target.setId(newId());
+            target.setTenantId(tenantId);
+            target.setCardCode(source.getCardCode());
+            target.setCardName(source.getCardName());
+            target.setComponentKey(source.getComponentKey());
+            target.setPermissionCode(source.getPermissionCode());
+            target.setStatus(source.getStatus());
+            target.setDefaultVisible(source.getDefaultVisible());
+            target.setDefaultSort(source.getDefaultSort());
+            target.setDefaultSize(source.getDefaultSize());
+            target.setDefaultRefreshInterval(source.getDefaultRefreshInterval());
+            target.setConfigJson(source.getConfigJson());
+            target.setRemark(source.getRemark());
+            fillCreateFields(target, operator);
+            runWithTenant(tenantId, () -> workbenchCardMapper.insert(target));
+        }
     }
 
     /**

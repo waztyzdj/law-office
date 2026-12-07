@@ -1,0 +1,527 @@
+package com.lawoffice.casefile;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.lawoffice.casefile.constant.CaseFinanceRules;
+import com.lawoffice.casefile.constant.CaseRules;
+import com.lawoffice.casefile.entity.CaseFinanceSummary;
+import com.lawoffice.casefile.entity.CaseFinanceTransaction;
+import com.lawoffice.casefile.entity.CaseIntakeFee;
+import com.lawoffice.casefile.entity.CaseInvoice;
+import com.lawoffice.casefile.entity.CaseInvoiceAllocation;
+import com.lawoffice.casefile.entity.CaseRecord;
+import com.lawoffice.casefile.entity.CaseUserRelation;
+import com.lawoffice.casefile.mapper.*;
+import com.lawoffice.casefile.req.CaseFinanceRequest;
+import com.lawoffice.casefile.service.*;
+import com.lawoffice.casefile.service.impl.CaseFinanceServiceImpl;
+import com.lawoffice.framework.dto.RequestContext;
+import com.lawoffice.system.entity.Permission;
+import com.lawoffice.system.service.IUserService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class CaseFinanceServiceTest {
+    private static final String CASE_ID = "case-a";
+    private static final String RECEIPT_ID = "receipt-a";
+    private static final String TENANT_ID = "tenant-a";
+    private final RequestContext handler = RequestContext.builder()
+            .tenantId(TENANT_ID).userId("handler").username("handler").build();
+    private final RequestContext finance = RequestContext.builder()
+            .tenantId(TENANT_ID).userId("finance").username("finance").build();
+
+    private final ICaseAccessService access = mock(ICaseAccessService.class);
+    private final ICaseReviewAccessService roles = mock(ICaseReviewAccessService.class);
+    private final IUserService users = mock(IUserService.class);
+    private final ICaseInvoiceService invoiceService = mock(ICaseInvoiceService.class);
+    private final ICaseFinanceNotificationService notifications = mock(ICaseFinanceNotificationService.class);
+    private final CaseFinanceTransactionMapper transactions = mock(CaseFinanceTransactionMapper.class);
+    private final CaseFinanceSummaryMapper summaries = mock(CaseFinanceSummaryMapper.class);
+    private final CaseIntakeFeeMapper intakeFees = mock(CaseIntakeFeeMapper.class);
+    private final CaseInvoiceMapper invoices = mock(CaseInvoiceMapper.class);
+    private final CaseInvoiceAllocationMapper allocations = mock(CaseInvoiceAllocationMapper.class);
+    private final CaseBusinessActionMapper actions = mock(CaseBusinessActionMapper.class);
+    private final CaseRecordMapper records = mock(CaseRecordMapper.class);
+    private final CaseUserRelationMapper members = mock(CaseUserRelationMapper.class);
+    private final CaseFinanceServiceImpl service = new CaseFinanceServiceImpl(access, roles, users,
+            invoiceService, notifications, transactions, summaries, intakeFees,
+            mock(CaseIntakeClientMapper.class), invoices, allocations,
+            actions, records, members);
+
+    @BeforeAll
+    static void initializeCaseMapperMetadata() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "test");
+        assistant.setCurrentNamespace(CaseRecordMapper.class.getName());
+        TableInfoHelper.initTableInfo(assistant, CaseRecord.class);
+        TableInfoHelper.initTableInfo(assistant, CaseUserRelation.class);
+        TableInfoHelper.initTableInfo(assistant, CaseFinanceSummary.class);
+        TableInfoHelper.initTableInfo(assistant, CaseIntakeFee.class);
+        TableInfoHelper.initTableInfo(assistant, CaseFinanceTransaction.class);
+        TableInfoHelper.initTableInfo(assistant, CaseInvoice.class);
+        TableInfoHelper.initTableInfo(assistant, CaseInvoiceAllocation.class);
+    }
+
+    @Test
+    void shouldRejectReceiptAboveAvailableReceivableIncludingPendingAndConfirmed() {
+        when(access.require(CASE_ID, handler, true, null)).thenReturn(caseRecord());
+        Permission edit = new Permission();
+        edit.setPerms(CaseRules.EDIT);
+        when(users.getUserPermissionsInCurrentTenant(handler.getUserId())).thenReturn(List.of(edit));
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(transactions.selectList(any())).thenReturn(List.of(
+                receipt(CaseFinanceRules.PENDING, "20.00"), receipt(CaseFinanceRules.CONFIRMED, "30.00")));
+        var request = new CaseFinanceRequest.SubmitReceipt(
+                CASE_ID, 4L, CaseFinanceRules.RECEIPT, new BigDecimal("50.01"), CaseFinanceRules.LAWYER_FEE,
+                null, null, null, null, null, null, null, null, null, null, null, "request-a", null);
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.submitReceipt(request, handler));
+
+        assertEquals("本期收款金额不能超过未收及未申请金额", exception.getMessage());
+        verifyNoInteractions(notifications, actions, records);
+    }
+
+    @Test
+    void shouldRejectConfirmationFromSomeoneOtherThanTheFinanceManager() {
+        var request = new CaseFinanceRequest.ConfirmReceipt(CASE_ID, 4L, RECEIPT_ID, "approve", null);
+        assertThrows(IllegalArgumentException.class, () -> service.confirmReceipt(request, handler));
+        verifyNoInteractions(access, transactions, summaries, notifications);
+    }
+
+    @Test
+    void shouldPostConfirmedReceiptOnlyOnceAndRemoveItFromPending() {
+        CaseRecord row = caseRecord();
+        CaseFinanceTransaction pendingReceipt = receipt(CaseFinanceRules.PENDING, "80.00");
+        AtomicReference<CaseFinanceSummary> savedSummary = new AtomicReference<>();
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(pendingReceipt);
+        when(transactions.selectList(any())).thenReturn(List.of(pendingReceipt));
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(summaries.selectOne(any())).thenAnswer(invocation -> savedSummary.get());
+        when(summaries.insert(any(CaseFinanceSummary.class))).thenAnswer(invocation -> {
+            savedSummary.set(invocation.getArgument(0));
+            return 1;
+        });
+        when(records.update(isNull(), any())).thenReturn(1);
+        var request = new CaseFinanceRequest.ConfirmReceipt(CASE_ID, 4L, RECEIPT_ID, "approve", null);
+
+        var confirmed = service.confirmReceipt(request, finance);
+        var repeated = service.confirmReceipt(request, finance);
+
+        assertTrue(confirmed.getPendingReceipts().isEmpty());
+        assertEquals(1, confirmed.getTransactions().size());
+        assertEquals(CaseFinanceRules.CONFIRMED, confirmed.getTransactions().get(0).getTransactionStatus());
+        assertEquals(finance.getUserId(), confirmed.getTransactions().get(0).getConfirmedBy());
+        assertEquals(new BigDecimal("80.00"), confirmed.getSummary().getCumulativeReceived());
+        assertEquals(confirmed.getSummary().getCumulativeReceived(), repeated.getSummary().getCumulativeReceived());
+        assertEquals(5L, repeated.getRevision());
+        verify(transactions).updateById(pendingReceipt);
+        verify(summaries).insert(any(CaseFinanceSummary.class));
+        verify(notifications).complete(pendingReceipt, finance);
+    }
+
+    @Test
+    void shouldRejectLegacyReceiptConfirmationForRefundTransaction() {
+        CaseRecord row = caseRecord();
+        CaseFinanceTransaction refund = receipt(CaseFinanceRules.PENDING, "25.00");
+        refund.setTransactionType(CaseFinanceRules.REFUND);
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(refund);
+
+        var request = new CaseFinanceRequest.LegacyConfirmReceipt(CASE_ID, 4L, RECEIPT_ID);
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.confirmReceipt(request, finance));
+
+        assertEquals("收款记录不存在", exception.getMessage());
+        verify(transactions, never()).updateById(any(CaseFinanceTransaction.class));
+        verifyNoInteractions(notifications, summaries, actions, records);
+    }
+
+    @Test
+    void shouldKeepApprovedRefundOutsideTotalsUntilActualRefundCompletes() {
+        CaseRecord row = caseRecord();
+        CaseFinanceTransaction refund = receipt(CaseFinanceRules.PENDING, "25.00");
+        refund.setTransactionType(CaseFinanceRules.REFUND);
+        refund.setApprovalStatus(CaseFinanceRules.PENDING);
+        refund.setSettlementStatus(CaseFinanceRules.SETTLEMENT_PENDING);
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(refund);
+        when(transactions.selectList(any())).thenReturn(List.of(refund));
+        when(summaries.selectOne(any())).thenReturn(null);
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(records.update(isNull(), any())).thenReturn(1);
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+        var request = new CaseFinanceRequest.ReviewTransaction(CASE_ID, 4L, RECEIPT_ID, "approve", null);
+
+        var result = service.reviewTransaction(request, finance);
+
+        assertEquals(CaseFinanceRules.APPROVED, refund.getApprovalStatus());
+        assertEquals(CaseFinanceRules.SETTLEMENT_PENDING, refund.getSettlementStatus());
+        assertTrue(result.getTransactions().isEmpty());
+        assertEquals(1, result.getApprovedTransactions().size());
+        assertEquals(BigDecimal.ZERO, result.getSummary().getCumulativeRefunded());
+        verify(summaries, never()).insert(any(CaseFinanceSummary.class));
+        verify(notifications).complete(refund, finance);
+    }
+
+    @Test
+    void shouldPersistRefundTypeAndWaitForActualRefundTime() {
+        CaseRecord row = caseRecord();
+        CaseFinanceTransaction completedReceipt = transaction(CaseFinanceRules.RECEIPT, "100.00",
+                CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
+        AtomicReference<CaseFinanceTransaction> savedRefund = new AtomicReference<>();
+        AtomicInteger transactionReads = new AtomicInteger();
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(null);
+        when(transactions.selectList(any())).thenAnswer(invocation -> {
+            int read = transactionReads.getAndIncrement();
+            if (read == 0) return List.of(completedReceipt);
+            List<CaseFinanceTransaction> result = new java.util.ArrayList<>(List.of(completedReceipt));
+            if (savedRefund.get() != null) result.add(savedRefund.get());
+            return result;
+        });
+        when(transactions.insert(any())).thenAnswer(invocation -> {
+            savedRefund.set(invocation.getArgument(0));
+            return 1;
+        });
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(invoices.selectList(any())).thenReturn(List.of());
+        when(allocations.selectList(any())).thenReturn(List.of());
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+        when(records.update(isNull(), any())).thenReturn(1);
+        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, CaseFinanceRules.REFUND,
+                new BigDecimal("25.00"), null, "王五", "123456", "开户行", java.time.LocalDateTime.now(),
+                null, null, null, null, null, null, null, "退款原因", "refund-request", null);
+
+        var result = service.submitTransaction(request, finance);
+
+        assertEquals(CaseFinanceRules.REFUND, savedRefund.get().getTransactionType());
+        assertEquals(CaseFinanceRules.PENDING, savedRefund.get().getApprovalStatus());
+        assertNull(savedRefund.get().getOccurredAt());
+        assertEquals(CaseFinanceRules.REFUND, result.getPendingTransactions().get(0).getTransactionType());
+        verify(notifications).send(row, savedRefund.get(), finance);
+    }
+
+    @Test
+    void shouldCountCompletedRefundAgainstAvailableRefundBalance() {
+        CaseRecord row = caseRecord();
+        var completedReceipt = transaction(CaseFinanceRules.RECEIPT, "100.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        var completedRefund = transaction(CaseFinanceRules.REFUND, "60.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        when(access.require(CASE_ID, handler, true, null)).thenReturn(row);
+        allowFinanceSubmission(handler);
+        when(transactions.selectList(any())).thenReturn(List.of(completedReceipt, completedRefund));
+        var request = transactionRequest(CaseFinanceRules.REFUND, "40.01", null);
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.submitTransaction(request, handler));
+
+        assertEquals("退款金额不能超过案件当前可退金额", exception.getMessage());
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+    }
+
+    @Test
+    void shouldRejectInvoiceRefundAboveLinkedInvoiceNetReceipts() {
+        CaseRecord row = caseRecord();
+        var linkedReceipt = transaction(CaseFinanceRules.RECEIPT, "50.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        linkedReceipt.setInvoiceId("invoice-a");
+        var unlinkedReceipt = transaction(CaseFinanceRules.RECEIPT, "50.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        var linkedRefund = transaction(CaseFinanceRules.REFUND, "10.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        linkedRefund.setInvoiceId("invoice-a");
+        when(access.require(CASE_ID, handler, true, null)).thenReturn(row);
+        allowFinanceSubmission(handler);
+        when(transactions.selectList(any())).thenReturn(
+                List.of(linkedReceipt, unlinkedReceipt, linkedRefund), List.of(linkedReceipt, linkedRefund));
+        CaseInvoice invoice = new CaseInvoice();
+        invoice.setId("invoice-a");
+        invoice.setInvoiceStatus("issued");
+        invoice.setInvoiceAmount(new BigDecimal("50.00"));
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        var request = transactionRequest(CaseFinanceRules.REFUND, "40.01", "invoice-a");
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.submitTransaction(request, handler));
+
+        assertEquals("退款金额不能超过该发票当前可退金额", exception.getMessage());
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+    }
+
+    @Test
+    void shouldRejectReservePaymentAbovePartialVoidAdjustedPayable() {
+        CaseRecord row = caseRecord();
+        CaseInvoiceAllocation allocation = new CaseInvoiceAllocation();
+        allocation.setId("allocation-a");
+        allocation.setInvoiceId("invoice-a");
+        allocation.setReservePayable(new BigDecimal("100.00"));
+        allocation.setReservePaid(BigDecimal.ZERO.setScale(2));
+        CaseInvoice invoice = new CaseInvoice();
+        invoice.setId("invoice-a");
+        invoice.setInvoiceAmount(new BigDecimal("1000.00"));
+        var partialVoid = transaction(CaseFinanceRules.INVOICE_VOID, "0.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        partialVoid.setInvoiceId("invoice-a");
+        partialVoid.setVoidAmount(new BigDecimal("500.00"));
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(allocations.selectOne(any())).thenReturn(allocation);
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(transactions.selectList(any())).thenReturn(List.of(partialVoid));
+        var request = new CaseFinanceRequest.CompleteReservePayment(CASE_ID, 4L, "allocation-a",
+                new BigDecimal("50.01"), java.time.LocalDateTime.now(), null);
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.completeReservePayment(request, finance));
+
+        assertEquals("支付金额不能超过该分配主体的未付预留款", exception.getMessage());
+        verify(allocations, never()).updateById(any(CaseInvoiceAllocation.class));
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+    }
+
+    @Test
+    void shouldKeepPaidReserveForFullyVoidedInvoice() {
+        CaseRecord row = caseRecord();
+        CaseInvoiceAllocation allocation = new CaseInvoiceAllocation();
+        allocation.setId("allocation-a");
+        allocation.setInvoiceId("invoice-a");
+        allocation.setReservePayable(new BigDecimal("100.00"));
+        allocation.setReservePaid(new BigDecimal("25.00"));
+        when(access.require(CASE_ID, finance, false, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(allocations.selectList(any())).thenReturn(List.of(allocation));
+        when(invoices.selectList(any())).thenReturn(List.of());
+        when(summaries.selectOne(any())).thenReturn(null);
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(transactions.selectList(any())).thenReturn(List.of());
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+
+        var result = service.detail(CASE_ID, finance);
+
+        assertEquals(new BigDecimal("25.00"), result.getSummary().getPaidReserve());
+        assertEquals(BigDecimal.ZERO, result.getSummary().getPayableReserve());
+    }
+
+    @Test
+    void shouldLimitFinanceDetailForCaseCollaborators() {
+        when(access.require(CASE_ID, handler, false, null)).thenReturn(caseRecord());
+        when(members.selectCount(any())).thenReturn(0L, 1L);
+        allowFinanceSubmission(handler);
+        doNothing().when(access).requireHandler(any(CaseRecord.class), eq(handler));
+        when(invoiceService.list(CASE_ID, handler)).thenReturn(List.of());
+
+        var result = service.detail(CASE_ID, handler);
+
+        assertTrue(result.isLimitedFinanceView());
+        assertFalse(result.isCanViewFinancialTotals());
+        assertNull(result.getSummary().getCumulativeReceivable());
+        assertNull(result.getSummary().getCumulativeInvoiced());
+        assertTrue(result.isCanSubmitReceipt());
+        assertTrue(result.isCanSubmitAdjustment());
+        assertTrue(result.isCanSubmitTransaction());
+        verify(transactions, never()).selectList(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CaseFinanceRules.RECEIPT, CaseFinanceRules.REFUND,
+            CaseFinanceRules.INVOICE_VOID, CaseFinanceRules.INVOICE_REFUND})
+    void leadLawyerCanSubmitAndSeeEachPendingTransactionWithoutFinanceApprovalRights(String type) {
+        CaseRecord row = caseRecord();
+        row.setCaseStatus(CaseRules.CONTRACT_EFFECTIVE);
+        var invoice = issuedInvoice("invoice-a", "200.00");
+        var previousReceipt = receipt(CaseFinanceRules.CONFIRMED, "50.00");
+        previousReceipt.setInvoiceId(invoice.getId());
+        when(access.require(CASE_ID, handler, true, null)).thenReturn(row);
+        allowFinanceSubmission(handler);
+        when(members.selectCount(any())).thenReturn(1L);
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(records.update(isNull(), any())).thenReturn(1);
+        when(transactions.selectList(any())).thenReturn(List.of(previousReceipt));
+        when(transactions.insert(any(CaseFinanceTransaction.class))).thenAnswer(invocation -> {
+            CaseFinanceTransaction saved = invocation.getArgument(0);
+            when(transactions.selectList(any())).thenReturn(List.of(previousReceipt, saved));
+            return 1;
+        });
+
+        boolean voidsInvoice = CaseFinanceRules.INVOICE_VOID.equals(type) || CaseFinanceRules.INVOICE_REFUND.equals(type);
+        BigDecimal amount = CaseFinanceRules.INVOICE_VOID.equals(type) ? BigDecimal.ZERO : BigDecimal.TEN;
+        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, type, amount,
+                CaseFinanceRules.LAWYER_FEE, "当事人", "123456789", "开户行", null, null, null,
+                invoice.getId(), voidsInvoice ? BigDecimal.TEN : null, null, null, null, "申请原因", "request-" + type, null);
+
+        var result = service.submitTransaction(request, handler);
+
+        assertTrue(result.isCanViewFinancialTotals());
+        assertTrue(result.isCanSubmitReceipt());
+        assertTrue(result.isCanSubmitAdjustment());
+        assertFalse(result.isCanReviewTransaction());
+        assertFalse(result.isCanCompleteReservePayment());
+        assertEquals(1, result.getPendingTransactions().size());
+        var pending = result.getPendingTransactions().get(0);
+        assertEquals(type, pending.getTransactionType());
+        assertEquals(handler.getUserId(), pending.getApplicantUserId());
+        assertEquals(CaseFinanceRules.PENDING, pending.getApprovalStatus());
+        verify(notifications).send(eq(row), argThat(application -> application.getId().equals(pending.getId())), eq(handler));
+    }
+
+    @Test
+    void financeManagerCanSubmitInvoiceVoidWithoutCaseEditRole() {
+        CaseRecord row = caseRecord();
+        CaseInvoice invoice = issuedInvoice("invoice-a", "500.00");
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(null);
+        when(transactions.selectList(any())).thenReturn(List.of());
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(invoices.selectList(any())).thenReturn(List.of());
+        when(allocations.selectList(any())).thenReturn(List.of());
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+        when(records.update(isNull(), any())).thenReturn(1);
+        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, CaseFinanceRules.INVOICE_VOID,
+                BigDecimal.ZERO, null, null, null, null, java.time.LocalDateTime.now(), null, null,
+                invoice.getId(), new BigDecimal("100.00"), null, null, "approval-a", "退票原因", "request-void", null);
+
+        service.submitTransaction(request, finance);
+
+        verify(transactions).insert(argThat(saved -> CaseFinanceRules.INVOICE_VOID.equals(saved.getTransactionType())
+                && finance.getUserId().equals(saved.getApplicantUserId())));
+        verify(notifications).send(any(CaseRecord.class), any(CaseFinanceTransaction.class), eq(finance));
+    }
+
+    @Test
+    void financeManagerCanResubmitRejectedVoidButCannotEditApprovedTransaction() {
+        CaseRecord row = caseRecord();
+        CaseInvoice invoice = issuedInvoice("invoice-a", "500.00");
+        CaseFinanceTransaction rejected = receipt(CaseFinanceRules.REJECTED, "0.00");
+        rejected.setTransactionType(CaseFinanceRules.INVOICE_VOID);
+        rejected.setApprovalStatus(CaseFinanceRules.REJECTED);
+        rejected.setSettlementStatus(CaseFinanceRules.SETTLEMENT_CANCELED);
+        rejected.setInvoiceId(invoice.getId());
+        rejected.setIdempotencyKey("request-void");
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(rejected);
+        when(transactions.selectList(any())).thenReturn(List.of(rejected));
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(invoices.selectList(any())).thenReturn(List.of());
+        when(allocations.selectList(any())).thenReturn(List.of());
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+        when(records.update(isNull(), any())).thenReturn(1);
+        var request = new CaseFinanceRequest.UpdateTransaction(CASE_ID, 4L, RECEIPT_ID, BigDecimal.ZERO,
+                null, null, null, null, java.time.LocalDateTime.now(), null, null, invoice.getId(),
+                new BigDecimal("400.00"), null, null, "approval-a", "修改后的退票原因", "修改后备注");
+
+        var updatedDetail = service.updateTransaction(request, finance);
+
+        assertEquals(CaseFinanceRules.PENDING, rejected.getApprovalStatus());
+        assertEquals(CaseFinanceRules.PENDING, rejected.getTransactionStatus());
+        assertNull(rejected.getReviewerUserId());
+        assertNull(rejected.getReviewComment());
+        assertTrue(updatedDetail.getPendingTransactions().get(0).isCanEdit());
+        assertTrue(updatedDetail.getPendingTransactions().get(0).isCanReview());
+        assertFalse(updatedDetail.isCanSubmitReceipt());
+        assertTrue(updatedDetail.isCanSubmitAdjustment());
+        assertTrue(updatedDetail.isCanSubmitTransaction());
+        verify(transactions).updateById(rejected);
+        verify(notifications).send(row, rejected, finance);
+
+        rejected.setApprovalStatus(CaseFinanceRules.APPROVED);
+        rejected.setSettlementStatus(CaseFinanceRules.SETTLEMENT_COMPLETED);
+        when(transactions.selectOne(any())).thenReturn(rejected);
+
+        var approvedRequest = new CaseFinanceRequest.UpdateTransaction(CASE_ID, 5L, RECEIPT_ID, BigDecimal.ZERO,
+                null, null, null, null, java.time.LocalDateTime.now(), null, null, invoice.getId(),
+                new BigDecimal("400.00"), null, null, "approval-a", "修改后的退票原因", "修改后备注");
+        var exception = assertThrows(IllegalArgumentException.class,
+                () -> service.updateTransaction(approvedRequest, finance));
+        assertEquals("已审核通过的收支申请不可修改", exception.getMessage());
+    }
+
+
+    private static CaseRecord caseRecord() {
+        CaseRecord row = new CaseRecord();
+        row.setId(CASE_ID);
+        row.setTenantId(TENANT_ID);
+        row.setCaseStatus(CaseRules.CLOSING);
+        row.setRevision(4L);
+        return row;
+    }
+
+    private static CaseIntakeFee intakeFee() {
+        CaseIntakeFee fee = new CaseIntakeFee();
+        fee.setCumulativeReceivable(new BigDecimal("100.00"));
+        return fee;
+    }
+
+    private static CaseFinanceSummary summary() {
+        CaseFinanceSummary summary = new CaseFinanceSummary();
+        summary.setId("summary-a");
+        summary.setTenantId(TENANT_ID);
+        summary.setCaseId(CASE_ID);
+        summary.setCumulativeReceivable(new BigDecimal("500.00"));
+        summary.setCumulativeInvoiced(new BigDecimal("500.00"));
+        summary.setCumulativeReceived(BigDecimal.ZERO);
+        summary.setCumulativeRefunded(BigDecimal.ZERO);
+        summary.setActualReceived(BigDecimal.ZERO);
+        summary.setPayableReserve(BigDecimal.ZERO);
+        summary.setPaidReserve(BigDecimal.ZERO);
+        return summary;
+    }
+
+    private static CaseInvoice issuedInvoice(String id, String amount) {
+        CaseInvoice invoice = new CaseInvoice();
+        invoice.setId(id);
+        invoice.setTenantId(TENANT_ID);
+        invoice.setCaseId(CASE_ID);
+        invoice.setInvoiceStatus("issued");
+        invoice.setInvoiceAmount(new BigDecimal(amount));
+        return invoice;
+    }
+
+    private static CaseFinanceTransaction receipt(String status, String amount) {
+        CaseFinanceTransaction row = new CaseFinanceTransaction();
+        row.setId(RECEIPT_ID);
+        row.setTenantId(TENANT_ID);
+        row.setCaseId(CASE_ID);
+        row.setTransactionType(CaseFinanceRules.RECEIPT);
+        row.setTransactionStatus(status);
+        row.setAmount(new BigDecimal(amount));
+        return row;
+    }
+
+    private void allowFinanceSubmission(RequestContext context) {
+        Permission edit = new Permission();
+        edit.setPerms(CaseRules.EDIT);
+        when(users.getUserPermissionsInCurrentTenant(context.getUserId())).thenReturn(List.of(edit));
+    }
+
+    private CaseFinanceRequest.SubmitTransaction transactionRequest(String type, String amount, String invoiceId) {
+        return new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, type, new BigDecimal(amount),
+                null, "付款方", "1234567890", "开户行", null, null, null, invoiceId,
+                null, null, null, null, "测试退款原因", "request-" + type, null);
+    }
+
+    private static CaseFinanceTransaction transaction(String type, String amount, String approvalStatus,
+                                                       String settlementStatus) {
+        CaseFinanceTransaction row = receipt(approvalStatus, amount);
+        row.setTransactionType(type);
+        row.setApprovalStatus(approvalStatus);
+        row.setSettlementStatus(settlementStatus);
+        return row;
+    }
+}

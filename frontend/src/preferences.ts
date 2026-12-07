@@ -30,6 +30,7 @@ export const overridesPreferences = defineOverridesPreferences({
   },
   theme: {
     fontSize: 14,
+    mode: 'light',
   },
   widget: {
     languageToggle: false,

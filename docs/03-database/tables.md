@@ -1,6 +1,103 @@
 # 表结构说明
 
-本文件记录核心表的业务用途和重点字段。完整字段以 `sql/建表脚本.sql` 为准。
+本文件记录核心表的业务用途和重点字段。基础表完整字段以 `sql/建表脚本.sql` 为准，案件表完整字段以 `sql/案件模块建表脚本.sql` 为准；案件生命周期增量表以 `sql/case_lifecycle_workbench_upgrade.sql` 为准，既有申请表审核字段通过 `sql/case_application_review_upgrade.sql` 补齐。
+
+## 案件流水号和文件编号
+
+原 `case_record.case_no` 保留。新增 `case_serial_no varchar(8)` 保存只读 `NYYMM001` 月度流水号，并以 `(tenant_id,case_serial_no)` 建立唯一索引，不因逻辑删除复用。`case_serial_sequence` 以 `(tenant_id,serial_month)` 唯一，`serial_month` 为上海业务日期当月 1 日，`last_value` 保存跨案件类型的月度最大流水。
+
+`sys_file_relation.file_no varchar(13)` 为案件文件关联的只读编号，非案件关联为空；唯一索引为 `(tenant_id,file_no)`，不含删除标记。格式为两位前缀 + 八位案件流水号 + 三位文件序号：`HT` 为全部合同、`JA` 为全部六类结案附件、`FJ` 为其他案件附件。`case_file_number_sequence` 以 `(tenant_id,case_id,file_prefix)` 唯一并保存 `last_value`，覆盖和移除不回退。两个序列表与原年度案号计数表一样属于永久计数器，不参与软删；取号在业务事务中原子递增，超过 999 拒绝并回滚。
+
+新库字段和表位于基础及案件模块建表脚本。已有库在停止案件写入后执行 `sql/case_serial_file_number_upgrade.sql`：按创建时间、ID 稳定补齐空号，包含逻辑删除历史；保留已有号，只提高计数器高水位。案件创建时间为空时回退收案日期及上海当前月份。任一分组超过 999 时整批补号回滚，DDL 已完成部分仍保留，可处理后重跑。
+
+## 案件办案记录
+
+`case_work_record` 通过 `tenant_id/case_id` 归属案件。`work_date date` 和 `content varchar(5000)` 必填，`creator_user_id`、`creator_name` 为服务端保存的创建人 ID 与姓名快照，不能由客户端指定。记录带完整审计、逻辑删除字段及独立 `revision`；编辑或删除仅创建本人且仍为当前案件办理律师或律助时允许，不使用管理员豁免，不推进案件主表版本。
+
+`file_relation_ids` 保存本条记录所拥有的 `sys_file_relation.id` JSON 数组，不重复存储文件元数据。附件固定 `biz_type=case`、`biz_id=案件ID`、`biz_purpose=work_record`，沿用 `FJ` 文件编号和案件文档访问权。更新只接受当前记录原有的有效关联，删除或移除时解除关联、保留共享文件实体和永久编号。普通案件附件接口不能上传或解绑该用途。
+
+新库 DDL 包含在 `sql/案件模块建表脚本.sql`，已有库执行可重复运行的 [case_work_record_upgrade.sql](../../sql/case_work_record_upgrade.sql)。不需要新增菜单、角色或权限码，继续使用 `case:view/case:edit` 并叠加人员与创建人校验。
+
+## 案件高级筛选字段
+
+`case_record.bid_status varchar(20)` 记录手工选择的竞标状态：`won` 已中标、`bidding` 竞标中、`lost` 未中标；`internal_project tinyint(1)` 记录手工选择的是否内核项目。两个字段均允许 NULL 表示未填写，不从案件类型或审核状态推导。
+
+`case_intake_info.overseas_countries varchar(500)` 保存涉外国家或地区选填文本，非涉外服务时清空。`case_intake_fee.fee_method` 白名单在原六项外增加 `risk_agency` 风险代理和 `semi_risk_agency` 半风险代理。现有库执行 `sql/case_advanced_filter_upgrade.sql` 幂等补列，不猜测历史值。
+
+高级日期筛选复用真实业务时间，不增加冗余日期字段：首次收案为 `case_intake_info.create_time`；成案审核、结案提交/通过为最新对应 `case_stage_instance`；合同生效为正式合同的 `effective_at`。列表排序金额与财务详情一致，阶段与当事人摘要按页批量取数。
+
+## 案件收案信息表
+
+三张收案表各自通过 `tenant_id`、`case_id` 关联案件主表 `case_record`，同一案件每表仅一条有效资料；均包含审计和逻辑删除字段。
+
+| 表 | 重点字段 | 业务用途 |
+| --- | --- | --- |
+| `case_intake_info` | `litigation_stages_json`、`legal_aid`、`overseas_legal_service`、`court_name`、`case_description` | 收案委托阶段与案件陈述。 |
+| `case_intake_client` | `client_party_id`、`client_name_snapshot`、`phone`、`email`、`address` | 选定本案有效委托人，保存客户名称快照及联系方式。 |
+| `case_intake_fee` | `fee_method`、`target_amount`、`cumulative_receivable`、`supplement` | 收费方式、标的与应收金额及补充说明；金额为非负的 `decimal(15,2)`。 |
+
+收案保存由案件服务事务写入三表，案件仍为 `draft`；另行提交风控审核后，写入 `case_stage_instance` 待审尝试并将 `case_record.case_status` 更新为 `risk_review`。风控审核通过后变为 `intake_approved`，不通过变为 `intake_rejected`，由办理人修改后重新提交；不创建审批中心流程。已有旧案件库先执行 `sql/案件收案信息升级.sql`，再执行 `sql/case_lifecycle_workbench_upgrade.sql`。
+
+## 结案资料
+
+`case_record.lawyer_insight varchar(2000)` 保存选填律师心得，允许为空。新库包含在案件模块建表脚本中，已有库执行 `sql/case_closure_information_upgrade.sql` 按缺失列补齐；保存时锁定案件并校验 `revision`。
+
+六类选填附件继续使用 `sys_files`、`sys_file_relation`，固定 `biz_type=case`、`biz_id=案件ID`，按 `biz_purpose` 区分：`closure_fee_receipt`（收费凭证）、`closure_main_material`（案件主要材料）、`closure_result_document`（案件结果文书）、`closure_report`（结案报告）、`closure_form`（结案呈批表）、`closure_other`（其他结案文档）。不按文件名归类，也不重复写入预留的 `case_closure_material` 表。已有正式合同仍来自 `case_contract`，结案页只读引用，不重新上传或删除。
+
+## `case_opinion`
+
+案件详情页展示的风控意见和财务意见。每个案件每种意见保留一条有效记录，`opinion_type` 取 `risk`（风控）或 `finance`（财务），并保存 `opinion`、`reviewer_user_id`、`reviewer_name` 和 `reviewed_at`。姓名和时间由服务端按当前操作人生成。风控审核同时保留 `case_stage_instance.review_comment` 作为该次审核历史，详情栏目的风控意见保存最新意见。
+
+该表包含租户、案件、审计和逻辑删除字段，由 `sql/case_lifecycle_workbench_upgrade.sql` 创建，可重复执行。
+
+## 合同阶段已有表的使用
+
+合同上传和审核复用已有 `case_contract`，不新增表或字段。`contract_type` 区分 `preliminary`（预审）和 `formal`（正式），`file_relation_id` 关联案件文件；未提交预审为 `draft`，`contract_version` 预分配下一轮合同尝试序号。重复上传时仅软删当前未提交的预审记录，通过系统文件服务解除旧案件关联，保留文件对象及已提交历史。
+
+手动点击“提交预审合同”并确认后才创建 `case_stage_instance` 的 `contract/pending` 尝试，并通过 `case_business_action.stage_instance_id`、`related_id` 将有效预审关联到本轮；案件变为 `contract_pending`，不允许再次覆盖预审。风控主管上传正式合同并确认后，当前轮合同生效、阶段变为 `approved`，案件为 `contract_effective` 且 `current_stage=closing`。文件实体及关联仍使用 `sys_files`、`sys_file_relation`（`biz_type=case`、`biz_id=案件ID`、`biz_purpose=contract`）。
+
+每轮仅保留一份有效正式合同，重传时仅软删本轮旧正式 `case_contract` 记录、解除其 `sys_file_relation`，保留共享文件实体和其他审核轮。退回复用 `rejected` 状态：当前阶段实例及本轮合同均标记为 `rejected`，案件为 `contract_rejected`、`current_stage=contract`，阶段记录保存审核人姓名、时间及退回原因，业务动作记录 `contract_reject`。本轮共享待办结束；重新上传并手动提交时创建下一轮阶段和合同关联，历史被退回轮保留，不覆盖或复用为新轮有效材料。上述约束由案件服务在锁定案件并核对 `revision` 后按阶段动作关联执行，不新增表、字段或授权。
+
+合同退回时，本轮合同记录的 `required_flag` 设为 `0`，保留审核历史；下一轮新上传合同仍为 `1`，避免旧退回记录阻止后续结案。
+
+## 合同获取申请与费用收取
+
+`case_contract_application` 保存案件办理人员申请获取已审核正式合同的份数、取件方式、收件信息及申请人快照。`contract_id` 必须指向本案仍有效的已审核正式合同。`application_status` 为 `pending`（待风控审核）、`approved`（已通过）或 `rejected`（不通过）；仅当前用户本人 `approved` 获取申请允许下载，每次获取重新校验案件访问、合同状态及文件关联。案件附件和通用文件内容策略同样查询该审核事实。可见案件的申请列表用于记录查看，下载授权不扩散给其他查看人。该表由 `sql/case_lifecycle_workbench_upgrade.sql` 创建。
+
+合同获取、函件和发票三类申请都保存自身并发版本 `revision bigint NOT NULL DEFAULT 0`，以及 `reviewer_user_id`、`reviewer_name`、`reviewed_at`、`review_comment varchar(2000)`。申请审核请求使用该版本，案件版本独立维护；不通过意见必填。审核人/时间/意见保存为历史快照，共享待办由申请状态查询，已办按实际审核人归属。三表分别建立包含租户、状态、逻辑删除标志、申请时间及审核人的审核索引。
+
+## 案件函件申请
+
+`case_letter` 保存 `letter_type`、`letter_title`、申请人/时间、函件内容、份数、取件资料及说明。12 种内置函件分为委托书（3）、介绍信（2）、办案函/申请书（7）三组，均复用该表；不按函件类型单独建表。接口将内容组织为 `content` 对象，数据库按以下字段平铺保存，仅使用当前类型适用字段。
+
+| 内容字段 | 含义 |
+| --- | --- |
+| `client_name`、`law_firm_name`、`lawyer_name` | 委托人、律所、律师姓名快照，各 `varchar(200)`。 |
+| `cause`、`appellant`、`defendant_name` | 案由 `varchar(500)`、申诉人 `varchar(200)`、被告人/犯罪嫌疑人/上诉人 `varchar(200)`。 |
+| `agency_item`、`agency_authority`、`case_stage` | 代理事项项次 `varchar(20)`、代理权限 `varchar(1000)`、函件案件阶段 `varchar(32)`。阶段编码为 `investigation/prosecution/first_instance/second_instance/protest/appeal/retrial/execution`，对应侦查、审查起诉、一审、二审、抗诉阶段、申诉阶段、再审、执行；不混用案件生命周期阶段或收案委托阶段。 |
+| `recipient_organization`、`investigation_matter` | 收函单位 `varchar(200)`、调查事项 `varchar(1000)`。旧 `recipient_name` 保留原收件方名称快照语义，兼容旧申请。 |
+| `issue_date`、`valid_until`、`lawyer_phone` | 出函日期及有效期截止日期为 `date`，接口使用 `YYYY-MM-DD`；律师电话为 `varchar(30)`。 |
+| `people_count`、`specific_matter`、`lawyer_contact` | 人数 `varchar(10)`（新申请校验正整数）、具体事宜 `varchar(1000)`、律师通讯地址或联系方式 `varchar(500)`。 |
+| `appraisal_matter`、`existing_problem`、`meeting_location`、`party_name` | 鉴定/勘验事项、存在的问题均为 `varchar(1000)`，会见地点 `varchar(500)`，当事人 `varchar(200)`。 |
+| `custom_content` | 其他或租户自定义类型函件的内容，`varchar(2000)`；这些类型另需填写 `letter_title` 函件名称，12 种内置类型由类型名称生成标题。 |
+
+`copies` 为 1–9999 的函件份数，历史默认 1。`delivery_method` 使用与合同一致的 `pickup/express`；自取时手动填写 `pickup_location varchar(500)`，快递时保存 `delivery_recipient_name varchar(100)`、`delivery_recipient_phone varchar(30)`、`delivery_recipient_address varchar(500)`。快递收件人与内容中的收函单位分别保存。内容和取件新增列均允许空值，历史未录入的资料保持为空，不以案件现有值回填历史内容。已有库在申请审核升级后执行可重复运行的 [case_letter_content_upgrade.sql](../../sql/case_letter_content_upgrade.sql)，新库的生命周期 CREATE DDL 已含上述字段。
+
+批量申请在一次事务中校验一次案件版本并保存多封，每封均为独立的 `case_letter` 记录，单独审核。提交后 `letter_status=pending`，当前租户风控主管审核后为 `approved/rejected`；既有 `draft/issued/canceled` 状态继续保留，审核通过不自动出具文件。审核字段和申请版本与合同获取共用约定，函件实际附件仍通过 `file_relation_id` 关联系统文件。
+
+## 案件费用收取
+
+`case_finance_transaction` 保存收费、退费、退票、退票退费及预留款支付记录。`transaction_type` 区分 `receipt/refund/invoice_void/invoice_refund/reserve_payment`；`approval_status` 记录 `pending/approved/rejected`，`settlement_status` 记录 `pending/completed/canceled`。审核人、审核时间、关联审批单、退款原因、作废金额、预留款金额和审核意见作为交易快照保存。`counterparty_name` 保存付款方或收款方快照，纯退票不涉及收付方时允许为空。`reserve_payment` 通过 `allocation_id` 关联具体发票分配且只允许财务主管登记完成，支付时同步累计该分配 `reserve_paid`。收费审核通过并确认到账后计入已收；退款和退票退费须结算完成才计入已退；发票作废金额只冲减累计开票，不冲减实际已收。旧 `transaction_status` 和 `confirmed_*` 保留兼容，升级脚本把原 `confirmed` 记录迁移为已审核且已完成。
+
+## 案件发票申请
+
+`case_invoice` 保存发票抬头、金额、一般纳税人标记、服务项目、付款情况、关联合同和自取/快递信息。`allocation_mode` 保存申请时选择的 `ratio` 比例或 `amount` 金额分配方式。`paid_at` 为付款日期 `date`，接口使用 `YYYY-MM-DD`。`identity_number` 是申请时的证件号快照，列表不返回该字段，记录详情仅向申请人本人或当前租户财务主管返回完整值。提交后 `invoice_status=pending`；财务主管审核通过时需同时填写发票号码、票据类型和开票时间，并在同一事务置为 `issued`，审核拒绝则置为 `rejected`。`issued` 计入累计开票金额；历史 `approved` 记录仍可补录开票信息。审核字段和申请版本与合同获取共用约定，发票号码租户内唯一。票据类型编码为 `personal` 或 `company`。服务项目配置在 `sys_dict`/`sys_dict_item`，字典编码为 `case_invoice_service_item`，系统租户 `0` 和已有未删除租户均有各自的字典记录。
+
+`case_invoice_allocation` 为单张发票保存分配主体及姓名快照、比例、分配金额、应付金额、10%应付预留、已付预留和确认状态。比例最多四位小数，金额精确到分；两种录入方式都保存派生字段，以最大分配项吸收舍入差来保证总额一致。`consent_comment` 保存分配主体拒绝意见。`case_lifecycle_workbench_upgrade.sql` 创建分配表并为既有表幂等补齐确认意见字段。
+
+`case_invoice_address` 按租户和用户保存发票、合同获取和函件共用的快递地址、默认地址标记。三类申请均保存地址快照，后续修改地址簿不会改变既有申请记录。地址簿由 `sql/case_lifecycle_workbench_upgrade.sql` 创建。
+
+已有案件库在基础表、消息表和生命周期表就绪后，先执行发票资料/地址簿/字典升级 `sql/case_invoice_application_upgrade.sql`，再执行可重复运行的 `sql/case_application_review_upgrade.sql`。后者按缺失列/索引补齐三类申请审核结构，既有合同获取申请默认进入 `pending`，须重新审核通过才可下载；当前后端启动并访问申请、待办前须完成 DDL。
 
 ## `sys_user`
 
@@ -187,6 +284,7 @@
 
 - `file_id`：文件 ID。
 - `biz_type`：业务类型；审批中心附件使用 `workflow_approval`；文档中心内部使用 `document_shared:<userId>` 记录“共享给我”个人归类；历史数据中可能存在 `document_business:<userId>` 业务文档个人归类，仅兼容只读展示。
+- `file_no`：案件域生成的只读文件编号，HT/JA/FJ + 案件流水号 + 三位文件流水；其他业务关联为空，通用上传、绑定请求不接受客户端指定该字段。
 - `biz_id`：业务数据 ID；文档中心个人归类场景下为目标整理文件夹 ID。
 - `relation_type`：关系类型，`1` 表示业务附件，`2` 表示“共享给我”个人整理；历史数据中可能存在 `3` 表示旧版“业务文档”个人整理。
 - `tenant_id`：租户 ID。

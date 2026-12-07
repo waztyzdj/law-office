@@ -14,6 +14,10 @@ src/api/
     └── menu.ts            # 菜单管理 API
 ```
 
+案件领域的筛选、分页、附件及流程请求统一由 `src/api/case/management.ts` 封装。分页计数和数据范围由后端计算。案由和项目类型管理共用 `/case/cause` 接口，节点所属目录决定查询和编辑的授权范围。流程实例中的 `pendingTaskId` 标识当前用户可办理的待办。
+
+案件日志通过 `/case/lifecycle/detail` 的 `actionRecords[].transactionType` 区分财务操作，缺少关联流水的财务动作统一显示「财务操作」。
+
 ## 核心文件：base.api.ts
 
 `base.api.ts` 提供了基于后端 `BaseController` 的通用 CRUD API 工具类。

@@ -14,6 +14,8 @@ export default defineConfig(async () => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      allowedHosts: ['939199niot21.vicp.fun','yg13347624yi.vicp.fun'],
       proxy: {
         '/api': {
           changeOrigin: true,

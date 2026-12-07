@@ -21,5 +21,13 @@ public class FileUploadVO {
 
     private String bizId;
 
+    private String bizPurpose;
+
+    private String createBy;
+
+    private java.time.LocalDateTime createTime;
+
     private String relationId;
+
+    private String fileNo;
 }

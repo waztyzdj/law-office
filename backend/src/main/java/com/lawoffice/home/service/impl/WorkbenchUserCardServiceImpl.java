@@ -21,6 +21,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import com.lawoffice.framework.config.TenantContextHolder;
+import com.lawoffice.system.mapper.UserMapper;
+import com.lawoffice.system.entity.User;
+import java.util.function.Supplier;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -39,24 +43,27 @@ public class WorkbenchUserCardServiceImpl
     private static final int GRID_MIN_HEIGHT = 2;
     private static final int GRID_MIN_WIDTH = 3;
 
+    private final UserMapper layoutUserMapper;
     private final IWorkbenchCardService workbenchCardService;
     private final WorkbenchCardDataProviderRegistry cardDataProviderRegistry;
 
     public WorkbenchUserCardServiceImpl(PermissionMapper permissionMapper,
             ITokenService tokenService,
             IWorkbenchCardService workbenchCardService,
-            WorkbenchCardDataProviderRegistry cardDataProviderRegistry) {
+            WorkbenchCardDataProviderRegistry cardDataProviderRegistry, UserMapper layoutUserMapper) {
         super(permissionMapper, tokenService);
+        this.layoutUserMapper = layoutUserMapper;
         this.workbenchCardService = workbenchCardService;
         this.cardDataProviderRegistry = cardDataProviderRegistry;
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public WorkbenchLayoutVO getCurrentLayout(RequestContext context) {
         String tenantId = requireTenantId(context);
         String userId = requireUserId(context);
         List<WorkbenchCard> cards = workbenchCardService.listAuthorizedEnabledCards(context);
-        Map<String, WorkbenchUserCard> userCardMap = listCurrentUserCards(tenantId, userId).stream()
+        Map<String, WorkbenchUserCard> userCardMap = initializeInheritedLayout(cards, context).stream()
                 .collect(Collectors.toMap(WorkbenchUserCard::getCardCode, item -> item, (left, right) -> left));
 
         WorkbenchLayoutVO layout = new WorkbenchLayoutVO();
@@ -152,6 +159,73 @@ public class WorkbenchUserCardServiceImpl
         return data;
     }
 
+    /** 首次读取时保存独立布局快照，锁定用户记录避免并发首次请求重复复制。 */
+    private List<WorkbenchUserCard> initializeInheritedLayout(List<WorkbenchCard> cards, RequestContext context) {
+        String tenantId = requireTenantId(context);
+        String userId = requireUserId(context);
+        List<WorkbenchUserCard> existing = listCurrentUserCards(tenantId, userId);
+        if (!existing.isEmpty() || cards.isEmpty() || "0".equals(tenantId)) {
+            return existing;
+        }
+        layoutUserMapper.selectOne(new QueryWrapper<User>().eq("id", userId).last("FOR UPDATE"));
+        existing = listCurrentUserCards(tenantId, userId);
+        if (!existing.isEmpty()) {
+            return existing;
+        }
+        List<Map<String, Object>> admins = baseMapper.listLayoutAdministrators(tenantId, "ADMIN_" + tenantId);
+        boolean tenantAdmin = admins.stream().anyMatch(admin -> userId.equals(admin.get("id")));
+        List<WorkbenchUserCard> inherited = List.of();
+        if (!tenantAdmin && !admins.isEmpty()) {
+            inherited = listCurrentUserCards(tenantId, String.valueOf(admins.get(0).get("id")));
+        }
+        if (inherited.isEmpty()) {
+            inherited = withLayoutTenant("0", () -> {
+                List<Map<String, Object>> systemAdmins = baseMapper.listLayoutAdministrators("0", "ADMIN");
+                return systemAdmins.isEmpty() ? List.of()
+                        : listCurrentUserCards("0", String.valueOf(systemAdmins.get(0).get("id")));
+            });
+        }
+        Map<String, WorkbenchUserCard> sourceMap = inherited.stream().collect(Collectors.toMap(
+                WorkbenchUserCard::getCardCode, item -> item, (left, right) -> left));
+        List<WorkbenchUserCard> snapshot = new java.util.ArrayList<>();
+        // 只复制当前用户有权限的卡片展示信息，绝不复制权限、用户配置或业务数据。
+        for (WorkbenchCard card : cards) {
+            WorkbenchLayoutCardVO layout = buildLayoutCard(card, sourceMap.get(card.getCardCode()));
+            WorkbenchUserCard target = new WorkbenchUserCard();
+            target.setId(newId());
+            target.setTenantId(tenantId);
+            target.setUserId(userId);
+            target.setCardCode(card.getCardCode());
+            target.setVisible(Boolean.TRUE.equals(layout.getVisible()) ? 1 : 0);
+            target.setSortNo(layout.getSortNo());
+            target.setSize(layout.getSize());
+            target.setGridX(layout.getGridX());
+            target.setGridY(layout.getGridY());
+            target.setGridW(layout.getGridW());
+            target.setGridH(layout.getGridH());
+            fillCreateOrUpdate(target, context, true);
+            baseMapper.insert(target);
+            snapshot.add(target);
+        }
+        return snapshot;
+    }
+
+    /** 仅在固定系统租户读取布局模板，执行结束恢复请求的租户上下文。 */
+    private <T> T withLayoutTenant(String tenantId, Supplier<T> supplier) {
+        String previous = TenantContextHolder.getCurrentTenantId();
+        TenantContextHolder.setCurrentTenantId(tenantId);
+        try {
+            return supplier.get();
+        } finally {
+            if (StringUtils.hasText(previous)) {
+                TenantContextHolder.setCurrentTenantId(previous);
+            } else {
+                TenantContextHolder.clear();
+            }
+        }
+    }
+
+    /** 查询用户在指定租户保存的有效个人布局。 */
     private List<WorkbenchUserCard> listCurrentUserCards(String tenantId, String userId) {
         QueryWrapper<WorkbenchUserCard> wrapper = activeTenantWrapper(tenantId);
         wrapper.eq("user_id", userId);

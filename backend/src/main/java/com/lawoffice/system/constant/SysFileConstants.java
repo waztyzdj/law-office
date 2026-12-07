@@ -7,6 +7,15 @@ import java.util.Set;
  */
 public final class SysFileConstants {
 
+    public static final String CASE_ATTACHMENT_BIZ_TYPE = "case";
+
+    /** 案件附件由案件接口校验数据范围和案件状态后维护。 */
+    public static void requireGenericRelationType(String bizType) {
+        if (bizType != null && CASE_ATTACHMENT_BIZ_TYPE.equalsIgnoreCase(bizType.strip())) {
+            throw new IllegalArgumentException("请通过案件附件接口操作");
+        }
+    }
+
     public static final String DEFAULT_STORE_TYPE = "minio";
     public static final Integer DEFAULT_RELATION_TYPE = 1;
     public static final String FOLDER_TYPE = "folder";

@@ -15,7 +15,9 @@ import com.lawoffice.system.entity.User;
 import com.lawoffice.system.mapper.SysFileVersionMapper;
 import com.lawoffice.system.mapper.UserMapper;
 import com.lawoffice.document.service.IDocumentCenterService;
+import com.lawoffice.document.service.IBusinessFileContentPolicy;
 import com.lawoffice.document.service.IOnlyOfficeDocumentService;
+import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.document.vo.DocumentFileVO;
 import com.lawoffice.document.vo.OnlyOfficeHistoryVersionVO;
 import com.lawoffice.document.vo.OnlyOfficePreviewVO;
@@ -79,6 +81,7 @@ public class OnlyOfficeDocumentServiceImpl implements IOnlyOfficeDocumentService
     private final SysFileVersionMapper sysFileVersionMapper;
     private final MinioUtils minioUtils;
     private final ObjectMapper objectMapper;
+    private final List<IBusinessFileContentPolicy> contentPolicies;
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
     @Override
@@ -93,7 +96,7 @@ public class OnlyOfficeDocumentServiceImpl implements IOnlyOfficeDocumentService
             throw new IllegalArgumentException("Current file type does not support online editing");
         }
         String documentType = resolveDocumentType(extension);
-        String downloadToken = generateDownloadToken(file.getId());
+        String downloadToken = generateDownloadToken(file.getId(), username, userId);
         String callbackToken = MODE_EDIT.equals(editorMode) ? generateCallbackToken(file.getId(), username) : null;
 
         Map<String, Object> document = new LinkedHashMap<>();
@@ -138,7 +141,8 @@ public class OnlyOfficeDocumentServiceImpl implements IOnlyOfficeDocumentService
         if (!StringUtils.hasText(fileId) || !StringUtils.hasText(tenantId)) {
             throw new IllegalArgumentException("Invalid ONLYOFFICE download token payload");
         }
-        return new OnlyOfficeDownloadContext(fileId, tenantId);
+        return new OnlyOfficeDownloadContext(fileId, tenantId,
+                claims.get("username", String.class), claims.get("userId", String.class));
     }
 
     @Override
@@ -198,7 +202,7 @@ public class OnlyOfficeDocumentServiceImpl implements IOnlyOfficeDocumentService
         String fileName = StringUtils.hasText(version.getFileName()) ? version.getFileName() : file.getFileName();
         String extension = resolveSupportedExtension(fileName);
         String documentType = resolveDocumentType(extension);
-        String downloadToken = generateHistoryDownloadToken(version.getId());
+        String downloadToken = generateHistoryDownloadToken(version.getId(), username, userId);
 
         Map<String, Object> document = new LinkedHashMap<>();
         document.put("fileType", extension);
@@ -234,12 +238,16 @@ public class OnlyOfficeDocumentServiceImpl implements IOnlyOfficeDocumentService
         if (!StringUtils.hasText(versionId) || !StringUtils.hasText(tenantId)) {
             throw new IllegalArgumentException("Invalid ONLYOFFICE history download token payload");
         }
-        return new OnlyOfficeHistoryDownloadContext(versionId, tenantId);
+        return new OnlyOfficeHistoryDownloadContext(versionId, tenantId,
+                claims.get("username", String.class), claims.get("userId", String.class));
     }
 
     @Override
-    public OnlyOfficeHistoryFileContent openHistoryFileContent(String versionId) {
-        SysFileVersion version = getActiveVersion(versionId);
+    public OnlyOfficeHistoryFileContent openHistoryFileContent(OnlyOfficeHistoryDownloadContext context) {
+        SysFileVersion version = getActiveVersion(context.versionId());
+        RequestContext viewer = RequestContext.builder().tenantId(context.tenantId())
+                .username(context.username()).userId(context.userId()).build();
+        contentPolicies.forEach(policy -> policy.requireContentAccess(version.getFileId(), viewer));
         return new OnlyOfficeHistoryFileContent(
                 version.getFileName(),
                 version.getContentType(),
@@ -407,26 +415,30 @@ public class OnlyOfficeDocumentServiceImpl implements IOnlyOfficeDocumentService
     }
 
     /**
-     * 下载令牌仅用于预览下载，必须绑定当前租户和具体文件。
+     * 下载令牌绑定租户、文件和查看人，供文档服务器回源时重新校验业务文件。
      */
-    private String generateDownloadToken(String fileId) {
+    private String generateDownloadToken(String fileId, String username, String userId) {
         String tenantId = requireTenantId();
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("purpose", PURPOSE_DOWNLOAD);
         claims.put("fileId", fileId);
         claims.put("tenantId", tenantId);
+        claims.put("username", username);
+        claims.put("userId", userId);
         return buildToken(claims, previewTokenTtl());
     }
 
     /**
      * 历史版本下载令牌与主文件令牌使用同一过期策略，避免长时间暴露历史版本地址。
      */
-    private String generateHistoryDownloadToken(String versionId) {
+    private String generateHistoryDownloadToken(String versionId, String username, String userId) {
         String tenantId = requireTenantId();
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("purpose", PURPOSE_HISTORY_DOWNLOAD);
         claims.put("versionId", versionId);
         claims.put("tenantId", tenantId);
+        claims.put("username", username);
+        claims.put("userId", userId);
         return buildToken(claims, previewTokenTtl());
     }
 

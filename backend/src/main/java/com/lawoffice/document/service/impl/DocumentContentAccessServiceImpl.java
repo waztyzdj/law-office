@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.lawoffice.document.dto.DocumentAccessContext;
 import com.lawoffice.system.entity.SysFiles;
 import com.lawoffice.system.mapper.SysFilesMapper;
+import com.lawoffice.document.service.IBusinessFileContentPolicy;
 import com.lawoffice.document.service.IDocumentBusinessAccessService;
 import com.lawoffice.document.service.IDocumentContentAccessService;
 import com.lawoffice.document.service.IDocumentFileAccessService;
@@ -21,6 +22,7 @@ import org.springframework.util.StringUtils;
 
 import java.io.InputStream;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Objects;
 
 @Service
@@ -33,6 +35,7 @@ public class DocumentContentAccessServiceImpl implements IDocumentContentAccessS
     private final IDocumentFileViewService documentFileViewService;
     private final ISysFileMetadataService fileMetadataService;
     private final MinioUtils minioUtils;
+    private final List<IBusinessFileContentPolicy> contentPolicies;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -44,6 +47,7 @@ public class DocumentContentAccessServiceImpl implements IDocumentContentAccessS
         if (!documentFileAccessService.canDownload(file, context)) {
             throw new IllegalArgumentException("无权下载该文件");
         }
+        contentPolicies.forEach(policy -> policy.requireContentAccess(fileId, context.toRequestContext()));
         file.setDownCount((file.getDownCount() == null ? 0 : file.getDownCount()) + 1);
         sysFilesMapper.updateById(file);
         return documentFileViewService.buildDocumentVO(file, context);
@@ -127,6 +131,7 @@ public class DocumentContentAccessServiceImpl implements IDocumentContentAccessS
             throw new IllegalArgumentException("文件夹不能预览");
         }
         documentFileAccessService.assertCanViewDocument(file, context);
+        contentPolicies.forEach(policy -> policy.requireContentAccess(fileId, context.toRequestContext()));
         return file;
     }
 

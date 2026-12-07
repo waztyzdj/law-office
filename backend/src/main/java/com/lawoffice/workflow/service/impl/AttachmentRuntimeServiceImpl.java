@@ -185,13 +185,13 @@ public class AttachmentRuntimeServiceImpl implements IAttachmentRuntimeService {
     @Override
     public InputStream downloadContent(String attachmentId, RequestContext context) {
         Attachment attachment = requireAccessibleAttachment(attachmentId, context);
-        return sysFilesService.downloadFileContent(attachment.getFileId());
+        return sysFilesService.downloadFileContent(attachment.getFileId(), context);
     }
 
     @Override
     public InputStream downloadContentForGrantedAccess(String attachmentId, RequestContext context) {
         Attachment attachment = requireAttachmentForGrantedAccess(attachmentId, context);
-        return sysFilesService.downloadFileContent(attachment.getFileId());
+        return sysFilesService.downloadFileContent(attachment.getFileId(), context);
     }
 
     @Override
@@ -205,7 +205,7 @@ public class AttachmentRuntimeServiceImpl implements IAttachmentRuntimeService {
         if (attachments.isEmpty()) {
             throw new IllegalArgumentException("暂无可下载附件");
         }
-        byte[] zipContent = buildAttachmentPackage(attachments);
+        byte[] zipContent = buildAttachmentPackage(attachments, context);
         return new WorkflowDownloadFile(buildPackageFileName(processInstance) + ".zip", ZIP_CONTENT_TYPE, zipContent);
     }
 
@@ -221,7 +221,7 @@ public class AttachmentRuntimeServiceImpl implements IAttachmentRuntimeService {
         if (attachments.isEmpty()) {
             throw new IllegalArgumentException("暂无可下载附件");
         }
-        byte[] zipContent = buildAttachmentPackage(attachments);
+        byte[] zipContent = buildAttachmentPackage(attachments, context);
         return new WorkflowDownloadFile(buildPackageFileName(processInstance) + ".zip", ZIP_CONTENT_TYPE, zipContent);
     }
 
@@ -272,12 +272,12 @@ public class AttachmentRuntimeServiceImpl implements IAttachmentRuntimeService {
                 .orderByAsc("create_time"));
     }
 
-    private byte[] buildAttachmentPackage(List<Attachment> attachments) {
+    private byte[] buildAttachmentPackage(List<Attachment> attachments, RequestContext context) {
         try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
                 ZipOutputStream zipOutputStream = new ZipOutputStream(outputStream)) {
             Set<String> usedNames = new HashSet<>();
             for (Attachment attachment : attachments) {
-                addAttachmentEntry(zipOutputStream, attachment, usedNames);
+                addAttachmentEntry(zipOutputStream, attachment, usedNames, context);
             }
             zipOutputStream.finish();
             return outputStream.toByteArray();
@@ -287,14 +287,14 @@ public class AttachmentRuntimeServiceImpl implements IAttachmentRuntimeService {
     }
 
     private void addAttachmentEntry(ZipOutputStream zipOutputStream, Attachment attachment,
-            Set<String> usedNames) throws IOException {
+            Set<String> usedNames, RequestContext context) throws IOException {
         FileUploadVO file = sysFilesService.getFileById(attachment.getFileId());
         String fileName = file != null && StringUtils.hasText(file.getFileName())
                 ? file.getFileName()
                 : attachment.getFileId();
         String entryName = uniqueZipEntryName(fileName, usedNames);
         zipOutputStream.putNextEntry(new ZipEntry(entryName));
-        try (InputStream inputStream = sysFilesService.downloadFileContent(attachment.getFileId())) {
+        try (InputStream inputStream = sysFilesService.downloadFileContent(attachment.getFileId(), context)) {
             inputStream.transferTo(zipOutputStream);
         }
         zipOutputStream.closeEntry();

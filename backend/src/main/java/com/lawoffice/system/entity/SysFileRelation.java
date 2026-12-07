@@ -18,6 +18,10 @@ public class SysFileRelation extends BaseTenantEntity {
 
     private String bizId;
 
+    private String bizPurpose;
+
+    private String fileNo;
+
     private Integer relationType;
 
     private Integer sortOrder;

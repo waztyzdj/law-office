@@ -103,6 +103,7 @@ public class UserController extends BaseController<IUserService, User, UserVO, U
 ## 业务文档接入规范
 
 - 业务模块涉及附件上传、绑定、解绑、查询或下载时，必须优先复用 `ISysFilesService` 的通用能力：`uploadFile`、`bindFile`、`unbindFile`、`listFilesByBiz`、`listFilesByBizForOwner`、`getFileById`、`downloadFileContent`。不要在业务模块内重复实现文件元数据表、对象存储 key、业务关联表或下载流处理。
+- 通用 `uploadFile` 上传成功后注册事务回滚清理，仅在所属事务回滚时移除本次新上传的对象；上传自身失败仍即时清理，正常提交保留对象。业务多文件上传、记录及审计写入必须共用事务，后续上传或审计失败会清理此前本次上传对象，不删除已有共享文件。清理失败不覆盖原始业务异常。
 - 业务附件与业务数据的关系统一写入 `sys_file_relation`，其中 `biz_type` 使用稳定的模块业务类型，`biz_id` 使用业务数据主键。`biz_type` 一经上线不得随意修改；确需修改时必须提供数据迁移 SQL，并同步接口、前端和模块文档。
 - 需要在“业务文档”分类中展示的业务模块，必须实现 `IBusinessDocumentProvider` 并注册为 Spring Bean。Provider 至少声明 `bizType()`、`moduleName()` 和 `canAccess(...)`；如业务数据目录需要展示标题、编号等核心字段，必须实现 `resolveRecordNames(...)` 批量返回名称，禁止在文档中心按具体业务模块写 `if/else`。
 - `IBusinessDocumentProvider.canAccess(...)` 是业务文档的数据权限入口，必须按当前用户、租户和业务状态校验访问权，例如发起人、接收人、审批人、成员范围等。不能只判断文件上传人，也不能信任前端传入的用户、租户或部门参数。
@@ -153,6 +154,18 @@ public class UserController extends BaseController<IUserService, User, UserVO, U
 
 - 自动权限基于 `@ModuleInfo` 和方法语义；自定义权限使用 `@RequiresPermission`。
 - 新增菜单/按钮权限时同步后端权限数据、前端权限码和路由/按钮控制。
+- 案件办理使用 `case:view` 和 `case:edit`。案由管理使用 `case:cause:view/edit`，项目类型管理使用 `case:project-type:view/edit`。服务端按当前租户和节点所属分类校验维护权限。
+- 案件高级筛选由独立 `ICasePageService` 负责，只在 `ICaseAccessService.visible` 的当前租户可见范围上收紧。文本按字面包含匹配，转义 `%/_/!`；来源/状态同字段多选 OR、跨字段 AND，主办/协办/律助按角色关系中的用户 ID 匹配。五组日期均含结束日全天：首次收案取 `case_intake_info.create_time`；审核/申请结案取最新对应阶段尝试；结案通过先取最新结案尝试再判通过；合同生效只取有效文件关联的正式 `effective/terminated` 合同真实生效时间。金额排序与财务页保持汇总优先及收案应收回退口径；列表摘要和四阶段按页批量读取，不加载证件，不逐案查详情。`bid_status` 与 `internal_project` 是可空手工字段，不根据案件类型派生；涉外国家仅涉外服务为真时保存，切换为否显式写 NULL。
+- 办案记录使用独立 `case_work_record` 和记录 `revision`，保存/删除不推进案件版本；工作日期和工作内容必填（内容最多5000字）。`case:edit` 且当前主办、协办律师或律助才可新增，仅创建本人可编辑删除，管理员和草稿创建人均无隐含豁免。材料在记录保存的 multipart 请求内上传，支持 pdf/doc/docx/xls/xlsx/png/jpg/jpeg、每个最多10MB；复用 `sys_file_relation` 的 `case/work_record` 用途、FJ编号和案件文档 Provider。记录JSON仅保存本条材料关联ID，保留旧材料必须属于本记录/本租户本案；通用案件上传/解绑禁止维护此用途，修改删除仅解绑关系，不删除共享文件实体。
+- 案件原中文编号 `case_no` 保留；只读 `case_serial_no` 由服务端按当前租户和上海自然月、跨案件类型分配 `NYYMMxxx`。案件持久化附件编号保存在 `sys_file_relation.file_no`，按单案及前缀独立递增：`HT` 为全部合同用途，`JA` 为六类结案附件共用，`FJ` 为其他案件附件，格式为前缀+案件流水号+三位序号。两个流水均最多 999；案件和文件覆盖、软删或解绑都不回退计数器或复用编号。上传在已锁定案件的事务中先分配编号、再上传、再只向本租户本案有效附件关系赋号；缺少流水号的历史案件先执行升级回填。编号仅从响应输出，不加入任何可写请求字段，通用系统文件服务只传递编号元数据，不承担案件取号。
+- 结案资料复用案件文件接口，以 `closure_fee_receipt/closure_main_material/closure_result_document/closure_report/closure_form/closure_other` 六种用途分类，全部选填；已有正式合同只读引用，通用附件解绑禁止移除合同关系。生命周期返回 `canEditClosureMaterials` 统一控制有 `case:edit` 的本案办理人或租户管理员在结案提交前维护附件及心得；`case_record.lawyer_insight` 保存可空、最多 2000 字的律师心得，保存锁定案件并校验 `revision`，清空使用显式 NULL 更新。结案提交不得把这些附件或心得作为必填条件。
+- 案件收案风控审核与意见填写复用案件查询权限并叠加当前租户的有效主管角色：风控为 `fengkong`，财务按“财务主管”角色名称识别。阶段待办来源为待审阶段实例；审核、撤回与意见保存锁定案件主记录并校验 `revision`，独立于审批中心工作流。
+- 合同上传复用系统附件与 `case_contract`，具备 `case:edit` 的本案办理人或当前租户管理员上传预审只保存 `draft`；重复上传仅软删当前未提交预审合同并通过系统文件服务解除旧关联，不删除共享文件对象，也不覆盖已提交历史。`/case/contract/submit` 在有效草稿存在且无待审阶段时创建单轮共享风控待办，待审期间禁止上传预审。正式上传、通过和退回要求现有查询/编辑权限及 `fengkong` 角色；正式重传替换当前轮全部旧正式记录，历史轮次不变，查询每轮仅展示最新正式文件。确认通过前按本轮阶段动作关联校验有效预审和正式文件，通过后进入 `closing`。退回原因必填，本轮合同及阶段记为 `rejected`，案件回到 `contract_rejected`，结束待办并允许办理人重传预审、手动提交下一轮；退回历史的 `required_flag` 清零，后续结案校验由新轮合同承担。各阶段、各尝试的已办独立保留并直接进入案件详情，不按案件去重。
+- 合同获取、函件和发票各自以申请记录作为共享待办事实，不创建审批中心流程；合同获取和函件由当前租户 `fengkong` 审核，发票由当前租户财务主管审核。提交为 `pending`，审核为 `approved/rejected`，保存审核人、时间、意见和申请自身 `revision`，拒绝意见 trim 后必填且最多 2000 字；申请提交校验案件版本，审核校验申请版本并在案件锁下完成，首位审核人处理后结束共享待办，已办只归实际审核人。发票审核通过不等同 `issued`，不直接累计开票金额。
+- 合同/函件 options 返回服务端计算的 `canApply`；发票 options 继续直接执行 `requireCanApply`，不可申请时拒绝请求，不新增能力字段。三类记录详情均返回 `canReview`，查询和审核仍校验租户、案件可见范围及现有 `case:view/edit`。合同下载仅允许当前用户本人 `approved` 获取申请，逐次校验有效正式合同及文件关联；案件附件、文档中心、共享和通用文件内容读取同样执行此策略，不能凭文件所有权或他人申请绕过。
+- 函件批量申请在同一事务及案件锁下先校验全部条目，再逐封保存独立 `pending` 申请、日志和通知，案件版本只推进一次。内置类型按字段白名单保存至 `case_letter` 共用列，不保存切换类型后不适用的内容；其他/自定义类型要求名称和内容。自取地点手填，快递复用本人地址簿并独立保存地址快照，收函单位不得与快递收件人混用。
+- 发票申请列表不返回完整 `identityNumber`；申请详情仅向申请人本人或当前租户财务主管返回完整证件号，其他有案件查看权的人员不返回该字段。历史合同获取申请升级后默认 `pending`，须经风控审核通过才恢复下载授权，不可在迁移中批量置为通过。
+- 案件待办、工作台与消息统一携带 `caseId`；申请记录附 `requestType=contract|letter|invoice`、`requestId`，收款沿用 `tab=finance`、`receiptId`。待办 `stageCode` 包括 `intake/contract/receipt` 及 `contract_application/letter_application/invoice_application`；申请和阶段按记录独立保留，不能按案件去重或将 `bizId` 当案件 ID。
 - JWT 解析、Redis token、Shiro Realm、过滤器链路必须保持单一职责，不在业务 Service 中手动解析 token。
 - 当前用户信息从 `RequestContext` 或请求过滤器写入属性中获取，避免信任前端传入的用户名、用户 ID、租户 ID。
 - 登录日志不得输出密码、token 全文、身份证号、手机号全量等敏感信息。

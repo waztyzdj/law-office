@@ -3,12 +3,12 @@ package com.lawoffice.system.service;
 /**
  * 租户默认数据同步服务。
  * <p>
- * 负责将默认租户 {@code 0} 的数据字典、字典项和通用类型补齐到业务租户。
+ * 负责将默认租户 {@code 0} 的数据字典、字典项、通用类型和工作台卡片补齐到业务租户。
  */
 public interface ITenantDefaultDataSyncService {
 
     /**
-     * 新建租户后，将默认租户基础数据同步到目标租户。
+     * 保存租户后补齐默认基础数据；卡片仅补缺失编码，不恢复删除或覆盖已有配置。
      *
      * @param tenantId 目标租户 ID
      * @param operator 操作人账号

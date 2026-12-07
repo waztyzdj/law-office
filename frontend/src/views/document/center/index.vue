@@ -493,7 +493,12 @@ async function reloadAfterCancelShare() {
 }
 
 function applyInitialScopeFromRoute() {
-  const routeScope = typeof route.query.scope === 'string' ? route.query.scope : '';
+  const routeScope =
+    route.path === '/case-approval/favorite'
+      ? 'starred'
+      : typeof route.query.scope === 'string'
+        ? route.query.scope
+        : '';
   if (!routeScope || !findScopeOption(routeScope)?.scope) {
     return;
   }

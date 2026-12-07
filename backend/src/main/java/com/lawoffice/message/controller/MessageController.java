@@ -19,6 +19,7 @@ import com.lawoffice.message.vo.MessageSendResultVO;
 import com.lawoffice.message.vo.MessageSentVO;
 import com.lawoffice.system.service.ISysFilesService;
 import com.lawoffice.system.vo.FileUploadVO;
+import com.lawoffice.framework.util.RequestContextUtils;
 import com.lawoffice.util.HttpDownloadUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -210,7 +211,7 @@ public class MessageController {
         response.setHeader("Content-Disposition", HttpDownloadUtils.buildContentDisposition(fileName));
         response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
 
-        try (InputStream inputStream = sysFilesService.downloadFileContent(fileId)) {
+        try (InputStream inputStream = sysFilesService.downloadFileContent(fileId, RequestContextUtils.buildContext(request))) {
             inputStream.transferTo(response.getOutputStream());
         }
     }
