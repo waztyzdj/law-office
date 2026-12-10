@@ -54,7 +54,8 @@ public class CaseFileServiceImpl implements ICaseFileService {
 
     public List<FileUploadVO> list(String caseId,RequestContext ctx) {
         access.require(caseId,ctx,false,null);
-        return files.listFilesByBiz(CaseRules.BIZ_TYPE,caseId);
+        return files.listFilesByBiz(CaseRules.BIZ_TYPE,caseId).stream()
+                .filter(file -> !CaseRules.INVOICE_FILE_PURPOSE.equals(file.getBizPurpose())).toList();
     }
 
     @Transactional(rollbackFor=Exception.class)
@@ -68,6 +69,8 @@ public class CaseFileServiceImpl implements ICaseFileService {
             throw new IllegalArgumentException("办案材料仅可通过本人办案记录维护");
         if (CaseRules.CONTRACT_FILE_PURPOSE.equals(relation.getBizPurpose()))
             throw new IllegalArgumentException("合同文件请通过合同业务维护，不能作为结案材料移除");
+        if (CaseRules.INVOICE_FILE_PURPOSE.equals(relation.getBizPurpose()))
+            throw new IllegalArgumentException("发票文件请通过发票业务维护，不能作为案件附件移除");
         requireCanMaintain(row,relation.getBizPurpose(),ctx);
         files.unbindFile(ctx.getUsername(),relationId);
     }
@@ -78,17 +81,14 @@ public class CaseFileServiceImpl implements ICaseFileService {
                 || users.getUserPermissionsInCurrentTenant(ctx.getUserId()).stream()
                 .noneMatch(permission -> CaseRules.EDIT.equals(permission.getPerms()))) return false;
         try { access.requireHandler(row,ctx);return true; }
-        catch (IllegalArgumentException deniedHandler) {
-            try { access.requireAdministrator(ctx);return true; }
-            catch (RuntimeException deniedAdministrator) { return false; }
-        }
+        catch (IllegalArgumentException deniedHandler) { return false; }
     }
 
     /** 结案分类只允许在提交前维护；其他附件保留原来的草稿和办理中边界。 */
     private void requireCanMaintain(CaseRecord row,String purpose,RequestContext ctx) {
         if (purpose!=null && CaseRules.CLOSURE_FILE_PURPOSES.contains(purpose)) {
             if (!canEditClosureMaterials(row,ctx))
-                throw new IllegalArgumentException("仅有案件编辑权限的办理人员或管理员可在结案提交前维护材料");
+                throw new IllegalArgumentException("仅本案主办律师可在结案提交前维护材料");
             return;
         }
         access.requireHandler(row,ctx);
@@ -103,6 +103,7 @@ public class CaseFileServiceImpl implements ICaseFileService {
                 .eq("biz_type",CaseRules.BIZ_TYPE).eq("delete_flag",0)
                 .orderByAsc("create_time"));
         for (SysFileRelation relation : activeRelations) {
+            if (CaseRules.INVOICE_FILE_PURPOSE.equals(relation.getBizPurpose())) continue;
             try {
                 access.require(relation.getBizId(),ctx,false,null);
                 file.setBizType(relation.getBizType());

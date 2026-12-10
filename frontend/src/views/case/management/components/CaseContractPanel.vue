@@ -152,8 +152,8 @@ function openSubmission() {
   if (locked.value || !props.detail?.canSubmit) return;
   confirmingSubmission.value = true;
   Modal.confirm({
-    title: '提交预审合同',
-    content: '确认提交预审合同并送交风控审核吗？',
+          title: '提交合同审核',
+          content: '确认提交本轮合同审核并发送给风控待办吗？预审合同可不上传。',
     okText: '确认提交',
     cancelText: '取消',
     zIndex: 1100,

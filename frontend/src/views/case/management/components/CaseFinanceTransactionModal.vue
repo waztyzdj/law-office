@@ -10,7 +10,6 @@ import type {
 
 import { computed, reactive, ref } from "vue";
 import {
-  Alert,
   Button,
   DatePicker,
   Descriptions,
@@ -26,8 +25,6 @@ import {
 } from "ant-design-vue";
 
 import {
-  completeCaseFinanceTransaction,
-  reviewCaseFinanceTransaction,
   submitCaseFinanceTransaction,
   updateCaseFinanceTransaction,
 } from "#/api/case/finance";
@@ -46,7 +43,6 @@ const saving = ref(false);
 const viewMode = ref<"create" | "edit" | "detail">("create");
 const record = ref<CaseFinanceTransaction>();
 const selectedRecord = computed(() => record.value);
-const reviewComment = ref("");
 const form = reactive({
   transactionType: "receipt" as CaseFinanceTransactionType,
   amount: undefined as number | undefined,
@@ -102,27 +98,10 @@ const refundAmountHint = computed(() => {
   if (!isRefund.value || !selectedInvoice.value) return undefined;
   return `该发票当前可退金额为 ¥${selectedInvoiceRefundable.value.toFixed(2)}`;
 });
-const canReviewRecord = computed(
-  () =>
-    !props.readOnly &&
-    props.detail?.canReviewTransaction &&
-    (record.value?.canReview ?? true) &&
-    record.value?.approvalStatus === "pending",
-);
 const canEditRecord = computed(
   () =>
     !props.readOnly &&
-    record.value?.canEdit === true &&
-    ["pending", "rejected"].includes(record.value.approvalStatus ?? ""),
-);
-const canCompleteRecord = computed(
-  () =>
-    !props.readOnly &&
-    props.detail?.canCompleteTransaction &&
-    record.value?.approvalStatus === "approved" &&
-    record.value?.settlementStatus === "pending" &&
-    (record.value.transactionType === "refund" ||
-      record.value.transactionType === "invoice_refund"),
+    record.value?.canEdit === true,
 );
 const invoiceTitle = (invoice?: CaseInvoiceRecord) => {
   if (!invoice) return "发票记录不可用";
@@ -154,14 +133,14 @@ function availableInvoiceRefund(invoice: CaseInvoiceRecord) {
     .reduce((total, transaction) => total + Number(transaction.amount ?? 0), 0);
   return Math.max(Number(invoice.receivedAmount ?? 0) - reserved, 0);
 }
-const approvalLabels: Record<string, string> = {
-  pending: "待审核",
-  approved: "已通过",
-  rejected: "已退回",
+const saveStatusLabels: Record<string, string> = {
+  pending: "待处理",
+  approved: "已保存",
+  rejected: "需完善",
 };
 const settlementLabels: Record<string, string> = {
-  pending: "待退款",
-  completed: "已退款",
+  pending: "待处理",
+  completed: "已完成",
   canceled: "已取消",
 };
 
@@ -213,7 +192,6 @@ function openDetail(item: CaseFinanceTransaction) {
   if (saving.value) return;
   record.value = item;
   form.occurredAt = undefined;
-  reviewComment.value = "";
   viewMode.value = "detail";
   open.value = true;
 }
@@ -389,7 +367,7 @@ async function submit() {
         transactionId: record.value.id,
       };
       await updateCaseFinanceTransaction(request);
-      message.success("收支申请已更新并提交财务主管审核");
+      message.success("收支明细已保存");
     } else {
       const request: SubmitCaseFinanceTransactionRequest = {
         ...transactionFields,
@@ -401,69 +379,16 @@ async function submit() {
         idempotencyKey: createIdempotencyKey(),
       };
       await submitCaseFinanceTransaction(request);
-      message.success("收支申请已提交财务主管审核");
+      message.success("收支明细已保存");
     }
     open.value = false;
     emit("saved");
   } catch {
     message.error(
       viewMode.value === "edit"
-        ? "收支申请更新失败，请刷新后重试"
-        : "收支申请提交失败，请刷新后重试",
+        ? "收支明细保存失败，请刷新后重试"
+        : "收支明细保存失败，请刷新后重试",
     );
-  } finally {
-    saving.value = false;
-    emit("busy", false);
-  }
-}
-
-async function review(result: "approve" | "reject") {
-  if (saving.value || !record.value || !props.detail) return;
-  const comment = reviewComment.value.trim();
-  if (result === "reject" && !comment) {
-    message.warning("请填写退回原因");
-    return;
-  }
-  saving.value = true;
-  emit("busy", true);
-  try {
-    await reviewCaseFinanceTransaction({
-      caseId: props.caseId,
-      revision: props.detail.revision,
-      transactionId: record.value.id,
-      result,
-      comment: comment || undefined,
-    });
-    message.success(result === "approve" ? "已审核通过" : "已退回申请");
-    open.value = false;
-    emit("saved");
-  } catch {
-    message.error("审核提交失败，请刷新后重试");
-  } finally {
-    saving.value = false;
-    emit("busy", false);
-  }
-}
-
-async function complete() {
-  if (saving.value || !record.value || !props.detail || !form.occurredAt) {
-    message.warning("请填写实际退款时间");
-    return;
-  }
-  saving.value = true;
-  emit("busy", true);
-  try {
-    await completeCaseFinanceTransaction({
-      caseId: props.caseId,
-      revision: props.detail.revision,
-      transactionId: record.value.id,
-      occurredAt: form.occurredAt,
-    });
-    message.success("退款已登记完成");
-    open.value = false;
-    emit("saved");
-  } catch {
-    message.error("退款登记失败，请刷新后重试");
   } finally {
     saving.value = false;
     emit("busy", false);
@@ -479,10 +404,10 @@ defineExpose({ openCreate, openDetail, openEdit });
     placement="right"
     :title="
       viewMode === 'detail'
-        ? '收支申请详情'
+        ? '收支明细详情'
         : viewMode === 'edit'
-          ? '编辑收支申请'
-          : '收支申请'
+          ? '编辑收支明细'
+          : '收支明细'
     "
     :footer="null"
     :mask="true"
@@ -702,28 +627,6 @@ defineExpose({ openCreate, openDetail, openEdit });
       /></FormItem>
     </Form>
     <div v-else-if="selectedRecord" class="finance-transaction-detail">
-      <Alert
-        v-if="selectedRecord.approvalStatus === 'pending'"
-        type="warning"
-        show-icon
-        message="待财务主管审核"
-      />
-      <Alert
-        v-else-if="selectedRecord.approvalStatus === 'rejected'"
-        type="error"
-        show-icon
-        message="审核已退回"
-        :description="selectedRecord.reviewComment"
-      />
-      <Alert
-        v-else-if="
-          selectedRecord.approvalStatus === 'approved' &&
-          selectedRecord.settlementStatus === 'pending'
-        "
-        type="info"
-        show-icon
-        message="审核通过，待登记退款"
-      />
       <Descriptions
         bordered
         :column="1"
@@ -789,16 +692,16 @@ defineExpose({ openCreate, openDetail, openEdit });
         <DescriptionsItem label="关联审批单">{{
           selectedRecord.approvalReference || ""
         }}</DescriptionsItem>
-        <DescriptionsItem label="申请人">{{
+        <DescriptionsItem label="填报人">{{
           selectedRecord.applicantName || ""
         }}</DescriptionsItem>
-        <DescriptionsItem label="申请时间">{{
+        <DescriptionsItem label="填报时间">{{
           selectedRecord.submittedAt?.replace("T", " ") ||
           selectedRecord.createTime?.replace("T", " ") ||
           ""
         }}</DescriptionsItem>
-        <DescriptionsItem label="审批状态">{{
-          approvalLabels[selectedRecord.approvalStatus ?? ""] ||
+        <DescriptionsItem label="保存状态">{{
+          saveStatusLabels[selectedRecord.approvalStatus ?? ""] ||
           selectedRecord.approvalStatus ||
           ""
         }}</DescriptionsItem>
@@ -813,34 +716,7 @@ defineExpose({ openCreate, openDetail, openEdit });
         <DescriptionsItem label="备注">{{
           selectedRecord.remark || ""
         }}</DescriptionsItem>
-        <DescriptionsItem
-          v-if="selectedRecord.reviewComment"
-          label="审核意见"
-          >{{ selectedRecord.reviewComment }}</DescriptionsItem
-        >
       </Descriptions>
-      <Form v-if="canReviewRecord" class="review-form">
-        <FormItem label="审核意见"
-          ><Input.TextArea
-            v-model:value="reviewComment"
-            :maxlength="2000"
-            :rows="3"
-            show-count
-            :disabled="saving"
-            placeholder="退回时必填"
-        /></FormItem>
-      </Form>
-      <Form v-if="canCompleteRecord" class="review-form">
-        <FormItem label="实际退款时间" required
-          ><DatePicker
-            v-model:value="form.occurredAt"
-            show-time
-            value-format="YYYY-MM-DD HH:mm:ss"
-            format="YYYY-MM-DD HH:mm:ss"
-            :disabled="saving"
-            class="full-width"
-        /></FormItem>
-      </Form>
     </div>
     <template #footer>
       <div class="modal-footer">
@@ -852,21 +728,14 @@ defineExpose({ openCreate, openDetail, openEdit });
           type="primary"
           :loading="saving"
           @click="submit"
-          >提交审核</Button
+          >保存</Button
         >
         <Button
           v-else-if="viewMode === 'edit'"
           type="primary"
           :loading="saving"
           @click="submit"
-          >保存并提交审核</Button
-        >
-        <template v-if="viewMode === 'detail' && canReviewRecord"
-          ><Button danger :loading="saving" @click="review('reject')"
-            >退回</Button
-          ><Button type="primary" :loading="saving" @click="review('approve')"
-            >审核通过</Button
-          ></template
+          >保存</Button
         >
         <Button
           v-if="viewMode === 'detail' && canEditRecord"
@@ -875,13 +744,6 @@ defineExpose({ openCreate, openDetail, openEdit });
           :disabled="saving"
           @click="record && openEdit(record)"
           >编辑</Button
-        >
-        <Button
-          v-if="viewMode === 'detail' && canCompleteRecord"
-          type="primary"
-          :loading="saving"
-          @click="complete"
-          >确认退款完成</Button
         >
       </div>
     </template>
@@ -907,9 +769,6 @@ defineExpose({ openCreate, openDetail, openEdit });
 }
 .finance-detail-descriptions :deep(.ant-descriptions-item-content) {
   overflow-wrap: anywhere;
-}
-.review-form {
-  margin-top: 16px;
 }
 .full-width {
   width: 100%;

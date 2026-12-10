@@ -99,6 +99,26 @@ class CaseAccessServiceTest {
     }
 
     @Test
+    void operationLogIsVisibleOnlyToLeadRiskAndFinanceReviewers() {
+        var row = new CaseRecord();
+        row.setId("case-a");
+        row.setTenantId("tenant-a");
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq("tenant-a"), eq("case-a"), eq("user-a")))
+                .thenReturn(0);
+
+        assertFalse(service.canViewOperationLog(row, context()));
+        when(reviewAccess.isRiskManager(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        assertTrue(service.canViewOperationLog(row, context()));
+        when(reviewAccess.isRiskManager(org.mockito.ArgumentMatchers.any())).thenReturn(false);
+        when(reviewAccess.isFinanceManager(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        assertTrue(service.canViewOperationLog(row, context()));
+        when(reviewAccess.isFinanceManager(org.mockito.ArgumentMatchers.any())).thenReturn(false);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq("tenant-a"), eq("case-a"), eq("user-a")))
+                .thenReturn(1);
+        assertTrue(service.canViewOperationLog(row, context()));
+    }
+
+    @Test
     void shouldRequireAnAssignedNonReviewerForDraftBusinessOperations() {
         TenantContextHolder.setCurrentTenantId("tenant-a");
         when(users.getUserPermissionsInCurrentTenant("user-a"))

@@ -37,7 +37,7 @@ public final class CaseFinanceRequest {
             @NotBlank @Size(max=100) String idempotencyKey,
             @Size(max=1000) String remark) {}
 
-    /** 财务主管更正待审核或已退回的退费、退票申请。 */
+    /** 财务主管更正已保存的案件收支明细。 */
     public record UpdateTransaction(
             @NotBlank @Size(max=64) String caseId,
             @NotNull @PositiveOrZero Long revision,
@@ -57,6 +57,11 @@ public final class CaseFinanceRequest {
             @Size(max=100) String approvalReference,
             @Size(max=1000) String refundReason,
             @Size(max=1000) String remark) {}
+
+    /** 当前租户财务主管删除案件收支明细。 */
+    public record DeleteTransaction(@NotBlank @Size(max=64) String caseId,
+                                    @NotNull @PositiveOrZero Long revision,
+                                    @NotBlank @Size(max=64) String transactionId) {}
 
     public record ReviewTransaction(
             @NotBlank @Size(max=64) String caseId,

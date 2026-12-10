@@ -92,7 +92,7 @@ class CaseWorkRecordPersistenceIT {
         transaction.executeWithoutResult(status -> {
             status.setRollbackOnly();
             jdbc.update("INSERT INTO case_user_relation(id,tenant_id,case_id,user_id,relation_type,delete_flag) VALUES(?,?,?,?,?,0)",
-                    UUID.randomUUID().toString(), tenant, caseId, "handler", "co_lawyer");
+                    UUID.randomUUID().toString(), tenant, caseId, "handler", "lead_lawyer");
             var created = service.saveRecord(new CaseWorkRecordRequest.Save(null, caseId, LocalDate.of(2026, 12, 5), "核对证据", null, List.of()), List.of(), context);
             var reloaded = records.selectById(created.getId());
             assertEquals(LocalDate.of(2026, 12, 5), reloaded.getWorkDate());

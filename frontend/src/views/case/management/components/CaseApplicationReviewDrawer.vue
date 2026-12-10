@@ -13,6 +13,7 @@ import type {
 } from "#/api/case/finance";
 
 import { computed, reactive, ref } from "vue";
+import { UploadOutlined } from "@ant-design/icons-vue";
 import { useVbenDrawer } from "@vben/common-ui";
 import { downloadFileFromBlob } from "@vben/utils";
 import {
@@ -26,6 +27,7 @@ import {
   Select,
   Spin,
   Tag,
+  Upload,
   message,
 } from "ant-design-vue";
 
@@ -40,9 +42,11 @@ import {
 import { downloadCaseContractApplication } from "#/api/case/contract";
 import {
   confirmCaseInvoiceAllocation,
+  downloadCaseInvoice,
   getCaseFinance,
   reviewCaseFinanceTransaction,
 } from "#/api/case/finance";
+import { invoiceAllocationRoles } from "../constants";
 import { formatLetterContent } from "../letter";
 
 type ReviewType = CaseApplicationType | CaseFinanceTransactionType;
@@ -72,11 +76,6 @@ const financeTransactionLabels: Record<CaseFinanceTransactionType, string> = {
 function isFinanceReviewType(value: ReviewType): value is CaseFinanceTransactionType {
   return value === "receipt" || value === "refund" || value === "invoice_void" || value === "invoice_refund";
 }
-const allocationRoleLabels: Record<string, string> = {
-  lead_lawyer: "主办律师",
-  co_lawyer: "协办律师",
-  legal_assistant: "律师助理",
-};
 const type = ref<ReviewType>("contract");
 const financeTransaction = ref<CaseFinanceTransaction>();
 const recordId = ref("");
@@ -99,6 +98,7 @@ const invoiceIssue = reactive<{
   ticketType: "personal" | "company" | undefined;
   issuedAt: string | undefined;
 }>({ invoiceNumber: "", ticketType: undefined, issuedAt: undefined });
+const invoiceFile = ref<File>();
 const loading = ref(false);
 const failed = ref(false);
 const submitting = ref(false);
@@ -203,6 +203,10 @@ function invoiceIssueFields():
     ticketType: invoiceIssue.ticketType,
     issuedAt: invoiceIssue.issuedAt,
   };
+}
+function selectInvoiceFile(file: File) {
+  invoiceFile.value = file;
+  return false;
 }
 function applyCommon(
   row:
@@ -406,6 +410,8 @@ async function load() {
       allocationRows.value = row.allocations ?? [];
       canConfirmAllocation.value =
         !!row.canConfirmAllocation && !readOnly.value;
+      canDownload.value = !!row.canDownload;
+      fileName.value = row.invoiceFileName || "案件发票";
       items.value = [
         { label: "发票抬头", value: row.invoiceTitle },
         {
@@ -485,6 +491,7 @@ function open(
   invoiceIssue.invoiceNumber = "";
   invoiceIssue.ticketType = undefined;
   invoiceIssue.issuedAt = undefined;
+  invoiceFile.value = undefined;
   status.value = "";
   comment.value = "";
   drawer.setState({ title: `${titles[value]}记录` }).open();
@@ -502,6 +509,10 @@ async function handleReview(result: "approve" | "reject") {
       ? invoiceIssueFields()
       : undefined;
   if (type.value === "invoice" && result === "approve" && !issueFields) return;
+  if (type.value === "invoice" && result === "approve" && !invoiceFile.value) {
+    message.warning("审核通过前请上传电子发票");
+    return;
+  }
   submitting.value = true;
   drawer.lock();
   emit("busy", true);
@@ -521,7 +532,7 @@ async function handleReview(result: "approve" | "reject") {
         result,
         comment: comment.value.trim() || undefined,
         ...issueFields,
-      });
+      }, result === "approve" ? invoiceFile.value : undefined);
     } else {
       await reviewCaseApplication(type.value, {
         id: recordId.value,
@@ -592,6 +603,13 @@ async function handleDownload() {
   if (downloading.value || !canDownload.value) return;
   downloading.value = true;
   try {
+    if (type.value === "invoice") {
+      await downloadFileFromBlob({
+        source: await downloadCaseInvoice(recordId.value),
+        fileName: fileName.value,
+      });
+      return;
+    }
     await downloadFileFromBlob({
       source: await downloadCaseContractApplication(recordId.value),
       fileName: fileName.value,
@@ -651,7 +669,7 @@ defineExpose({ open });
         >
           <strong
             >{{
-              allocationRoleLabels[allocation.subjectType ?? ""] ||
+              invoiceAllocationRoles[allocation.subjectType ?? ""] ||
               allocation.subjectType
             }}：{{ allocation.subjectName }}</strong
           >
@@ -699,7 +717,7 @@ defineExpose({ open });
         <Alert
           type="info"
           show-icon
-          message="审核通过时必须填写发票号码、票据类型和开票时间；退回申请无需填写。"
+          message="审核通过时须填写开票信息并上传电子发票；退回申请无需填写。"
         />
         <FormItem label="发票号码（通过时必填）">
           <Input
@@ -729,6 +747,15 @@ defineExpose({ open });
             :disabled="submitting"
             class="full-width"
           />
+        </FormItem>
+        <FormItem label="电子发票（通过时必传）">
+          <div class="invoice-file-picker">
+            <Upload :show-upload-list="false" :before-upload="selectInvoiceFile" :disabled="submitting">
+              <Button :disabled="submitting"><UploadOutlined />选择发票文件</Button>
+            </Upload>
+            <span class="invoice-file-name">{{ invoiceFile?.name || "未选择发票文件" }}</span>
+            <Button v-if="invoiceFile" type="link" :disabled="submitting" @click="invoiceFile = undefined">移除</Button>
+          </div>
         </FormItem>
       </section>
       <Alert
@@ -778,7 +805,7 @@ defineExpose({ open });
         ghost
         :loading="downloading"
         @click="handleDownload"
-        >下载合同</Button
+        >{{ type === 'invoice' ? '下载发票' : '下载合同' }}</Button
       >
       <template v-if="canReview && !failed && !loading">
         <Button
@@ -848,6 +875,17 @@ defineExpose({ open });
 .invoice-issue-form {
   display: grid;
   gap: 4px;
+}
+.invoice-file-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.invoice-file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: hsl(var(--muted-foreground));
 }
 .allocations h4 {
   margin: 0;

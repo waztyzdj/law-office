@@ -5,8 +5,8 @@ import type {
 } from "#/api/case/finance";
 
 import { reactive, ref } from "vue";
+import { UploadOutlined } from "@ant-design/icons-vue";
 import {
-  Alert,
   Button,
   DatePicker,
   Drawer,
@@ -14,6 +14,7 @@ import {
   FormItem,
   Input,
   Select,
+  Upload,
   message,
 } from "ant-design-vue";
 
@@ -25,6 +26,7 @@ const emit = defineEmits<{ saved: []; busy: [value: boolean] }>();
 const open = ref(false);
 const saving = ref(false);
 const invoice = ref<CaseInvoiceRecord>();
+const selectedFile = ref<File>();
 const form = reactive({
   invoiceNumber: "",
   ticketType: undefined as "personal" | "company" | undefined,
@@ -32,13 +34,14 @@ const form = reactive({
 });
 
 function show(record: CaseInvoiceRecord) {
-  if (!record.canEditIssueInfo) return;
+  if (saving.value || !record.canEditIssueInfo) return;
   if (record.caseId && record.caseId !== props.caseId) return;
   if (record.revision == null) {
     message.warning("发票版本信息缺失，请刷新后重试");
     return;
   }
   invoice.value = record;
+  selectedFile.value = undefined;
   form.invoiceNumber = record.invoiceNumber ?? "";
   form.ticketType =
     record.ticketType === "personal"
@@ -48,6 +51,20 @@ function show(record: CaseInvoiceRecord) {
         : undefined;
   form.issuedAt = record.issuedAt?.replace("T", " ") ?? undefined;
   open.value = true;
+}
+
+function handleSelectFile(file: File) {
+  if (saving.value) return false;
+  if (!/\.(pdf|png|jpe?g)$/i.test(file.name)) {
+    message.warning("请选择 PDF、PNG 或 JPG 发票文件");
+    return false;
+  }
+  if (file.size === 0 || file.size > 20 * 1024 * 1024) {
+    message.warning(file.size === 0 ? "不能上传空文件" : "发票文件不能超过 20 MB");
+    return false;
+  }
+  selectedFile.value = file;
+  return false;
 }
 
 async function save() {
@@ -68,7 +85,7 @@ async function save() {
       ticketType: form.ticketType,
       issuedAt: form.issuedAt,
     };
-    await updateCaseInvoiceIssue(request);
+    await updateCaseInvoiceIssue(request, selectedFile.value);
     message.success("开票信息已保存");
     open.value = false;
     emit("saved");
@@ -97,11 +114,6 @@ defineExpose({ open: show });
     :root-style="{ zIndex: 1300 }"
   >
     <div v-if="invoice" class="issue-content">
-      <Alert
-        type="info"
-        show-icon
-        message="此操作仅维护开票信息，不会修改发票申请内容。"
-      />
       <div class="invoice-context">
         <span>发票抬头</span>
         <strong>{{ invoice.invoiceTitle }}</strong>
@@ -137,6 +149,28 @@ defineExpose({ open: show });
             :disabled="saving"
             class="full-width"
           />
+        </FormItem>
+        <FormItem label="电子发票" extra="支持 PDF、PNG 或 JPG，最大 20 MB。">
+          <div v-if="invoice.invoiceFileName" class="invoice-file-name">
+            当前文件：{{ invoice.invoiceFileName }}
+          </div>
+          <div class="invoice-file-picker">
+            <Upload
+              accept=".pdf,.png,.jpg,.jpeg"
+              :before-upload="handleSelectFile"
+              :disabled="saving"
+              :file-list="[]"
+              :show-upload-list="false"
+            >
+              <Button :disabled="saving">
+                <UploadOutlined />{{ invoice.invoiceFileName ? "选择替换文件" : "选择发票文件" }}
+              </Button>
+            </Upload>
+            <template v-if="selectedFile">
+              <span class="invoice-file-name">{{ selectedFile.name }}</span>
+              <Button type="link" :disabled="saving" @click="selectedFile = undefined">撤销选择</Button>
+            </template>
+          </div>
         </FormItem>
       </Form>
     </div>
@@ -176,6 +210,15 @@ defineExpose({ open: show });
 }
 .full-width {
   width: 100%;
+}
+.invoice-file-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.invoice-file-name {
+  overflow-wrap: anywhere;
 }
 .issue-footer {
   display: flex;

@@ -182,8 +182,7 @@ public class CaseLetterServiceImpl implements ICaseLetterService {
         if (!CaseLetterRules.APPLY_STATUSES.contains(row.getCaseStatus())) throw new IllegalArgumentException("当前案件状态不能申请函件");
         if (users.getUserPermissionsInCurrentTenant(context.getUserId()).stream().noneMatch(permission -> CaseRules.EDIT.equals(permission.getPerms())))
             throw new IllegalArgumentException("缺少案件编辑权限");
-        try { access.requireHandler(row,context); }
-        catch (RuntimeException denied) { access.requireAdministrator(context); }
+        access.requireHandler(row,context);
     }
 
     /** 每次申请和审核都追加案件日志，避免同案多份函件申请覆盖历史。 */

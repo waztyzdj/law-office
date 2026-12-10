@@ -181,8 +181,16 @@ export const reviewCaseApplication = (
   );
 export const reviewCaseInvoiceApplication = (
   request: ReviewCaseInvoiceApplicationRequest,
-) =>
-  requestClient.post<CaseInvoiceApplicationDetail>(
+  invoiceFile?: File,
+) => {
+  const formData = new FormData();
+  Object.entries(request).forEach(([key, value]) => {
+    if (value !== undefined) formData.append(key, String(value));
+  });
+  if (invoiceFile) formData.append("file", invoiceFile);
+  return requestClient.post<CaseInvoiceApplicationDetail>(
     "/case/finance/invoice/review",
-    request,
+    formData,
+    { headers: { "Content-Type": "multipart/form-data" } },
   );
+};

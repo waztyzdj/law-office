@@ -84,23 +84,38 @@ public class CaseAccessServiceImpl implements ICaseAccessService {
     }
 
     public void requireHandler(CaseRecord row, RequestContext ctx) {
-        if ((DRAFT.equals(row.getCaseStatus()) || INTAKE_REJECTED.equals(row.getCaseStatus()))
-                && ctx.getUsername().equals(row.getCreateBy())) return;
         Integer count=jdbc.queryForObject("""
                 SELECT COUNT(*) FROM case_user_relation WHERE tenant_id=? AND case_id=? AND user_id=?
-                  AND delete_flag=0 AND relation_type IN ('lead_lawyer','co_lawyer','legal_assistant')
+                  AND delete_flag=0 AND relation_type='lead_lawyer'
                 """,Integer.class,ctx.getTenantId(),row.getId(),ctx.getUserId());
-        if (count==null || count==0) throw new IllegalArgumentException("仅案件办理律师或律助可操作");
+        if (count==null || count==0) throw new IllegalArgumentException("仅本案主办律师可操作");
     }
 
     @Override
     public void requireDraftHandler(CaseRecord row, RequestContext ctx) {
         Integer count=jdbc.queryForObject("""
                 SELECT COUNT(*) FROM case_user_relation WHERE tenant_id=? AND case_id=? AND user_id=?
-                  AND delete_flag=0 AND relation_type IN ('lead_lawyer','co_lawyer','legal_assistant')
+                  AND delete_flag=0 AND relation_type='lead_lawyer'
                 """,Integer.class,ctx.getTenantId(),row.getId(),ctx.getUserId());
         if (count==null || count==0 || reviewAccess.isRiskManager(ctx) || reviewAccess.isFinanceManager(ctx)) {
-            throw new IllegalArgumentException("仅本案主办律师、协办律师或律助可操作草稿业务");
+            throw new IllegalArgumentException("仅本案主办律师可操作草稿业务");
+        }
+    }
+
+    @Override
+    public boolean canViewOperationLog(CaseRecord row, RequestContext ctx) {
+        if (reviewAccess.isRiskManager(ctx) || reviewAccess.isFinanceManager(ctx)) return true;
+        Integer count=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM case_user_relation WHERE tenant_id=? AND case_id=? AND user_id=?
+                  AND delete_flag=0 AND relation_type='lead_lawyer'
+                """,Integer.class,ctx.getTenantId(),row.getId(),ctx.getUserId());
+        return count!=null && count>0;
+    }
+
+    @Override
+    public void requireOperationLogAccess(CaseRecord row, RequestContext ctx) {
+        if (!canViewOperationLog(row,ctx)) {
+            throw new IllegalArgumentException("仅主办律师、风控主管和财务主管可查看案件操作日志");
         }
     }
 

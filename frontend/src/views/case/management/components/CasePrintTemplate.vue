@@ -3,7 +3,14 @@ import type { CaseDetail, CaseIntakeDetail, CaseLifecycleDetail, MemberRole, Par
 
 import { computed } from 'vue';
 
-import { caseStatus, caseTypes, feeMethods, litigationStages, sourceTypes } from '../constants';
+import {
+  caseStatus,
+  caseTypes,
+  feeMethods,
+  litigationStages,
+  sortLitigationStages,
+  sourceTypes,
+} from '../constants';
 
 interface FinanceSummary {
   feeMethod?: string | null;
@@ -44,7 +51,8 @@ const caseRows = computed(() => [
   [{ label: '案件名称', value: row.value.caseTitle }],
   [
     { label: '案由', value: row.value.causeNameSnapshot || row.value.projectTypeNameSnapshot },
-    { label: '委托阶段', value: props.intake?.caseInfo?.litigationStages?.map((stage) => litigationStages[stage] || stage).join('、') },
+    { label: '委托阶段', value: sortLitigationStages(props.intake?.caseInfo?.litigationStages)
+      .map((stage) => litigationStages[stage] || stage).join('、') },
   ],
   [{ label: '委托人', value: partyNames('entrusting') }],
   [

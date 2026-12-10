@@ -100,20 +100,50 @@ export const statusColors: Record<
   canceled: 'default',
 };
 export const sourceTypes = { personal: '个人案源', public: '公共案源' };
+/** 按委托阶段在表单中的法律程序顺序排列。 */
+export const litigationStageOrder = [
+  'pre_litigation_preservation',
+  'arbitration',
+  'jurisdiction_objection',
+  'first_instance',
+  'second_instance',
+  'protest',
+  'retrial',
+  'litigation_preservation',
+  'execution',
+  'execution_objection',
+  'civil_supervision',
+  'special_procedure',
+] as const;
 export const litigationStages: Record<string, string> = {
   pre_litigation_preservation: '诉前保全',
-  first_instance: '一审',
-  retrial: '再审',
-  execution_objection: '执行异议阶段',
   arbitration: '仲裁阶段',
-  second_instance: '二审',
-  litigation_preservation: '诉讼保全',
-  civil_supervision: '民事监督',
   jurisdiction_objection: '管辖权异议阶段',
+  first_instance: '一审',
+  second_instance: '二审',
   protest: '抗诉阶段',
+  retrial: '再审',
+  litigation_preservation: '诉讼保全',
   execution: '执行',
+  execution_objection: '执行异议阶段',
+  civil_supervision: '民事监督',
   special_procedure: '特殊程序',
 };
+const litigationStageRanks = new Map(
+  litigationStageOrder.map((stage, index): [string, number] => [stage, index]),
+);
+
+/** 统一新旧案件的委托阶段显示顺序，未知编码保留在末尾。 */
+export function sortLitigationStages(stages?: readonly string[] | null) {
+  return (stages ?? [])
+    .map((stage, index) => ({
+      stage,
+      index,
+      rank: litigationStageRanks.get(stage) ?? litigationStageOrder.length,
+    }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ stage }) => stage);
+}
 export const feeMethods: Record<IntakeFeeMethod, string> & Record<string, string> = {
   one_time: '一次性收费',
   annual: '按年度收费',
@@ -131,6 +161,7 @@ export const memberRoles: Record<MemberRole, string> = {
   business_manager: '业务员',
   source_provider: '案源提供人',
 };
+export const invoiceAllocationRoles: Record<string, string> = { ...memberRoles, other: '其他' };
 export const partyRoles: Record<string, string> = {
   entrusting: '委托人',
   criminal_suspect: '犯罪嫌疑人',

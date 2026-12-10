@@ -319,7 +319,10 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         result.setRevision(row.getRevision());
         result.setStages(buildStages(row));
         result.setActions(canOperate(row,context) ? availableActions(row,context) : List.of());
-        result.setActionRecords(actions.selectActionRecords(row.getTenantId(), row.getId()));
+        boolean canViewOperationLog=access.canViewOperationLog(row,context);
+        result.setCanViewOperationLog(canViewOperationLog);
+        result.setActionRecords(canViewOperationLog
+                ? actions.selectActionRecords(row.getTenantId(), row.getId()) : List.of());
         boolean riskManager=reviewAccess.isRiskManager(context);
         result.setCanReviewIntake(riskManager && CaseRules.REVIEW.equals(row.getCaseStatus()));
         result.setCanReviewClosure(riskManager && CaseRules.CLOSE_RISK_PENDING.equals(row.getCaseStatus()));
@@ -436,7 +439,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         catch (RuntimeException denied) { return false; }
     }
 
-    /** 办理人员或当前租户管理员才可看到可执行动作。 */
+    /** 仅本案主办律师可看到可执行的案件办理动作。 */
     private boolean canOperate(CaseRecord row, RequestContext context) {
         if (Set.of(CaseRules.DRAFT,CaseRules.INTAKE_REJECTED).contains(row.getCaseStatus())) {
             try {
@@ -446,17 +449,8 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
                 return false;
             }
         }
-        try {
-            access.requireHandler(row, context);
-            return true;
-        } catch (RuntimeException ignored) {
-            try {
-                access.requireAdministrator(context);
-                return true;
-            } catch (RuntimeException ignoredAdministrator) {
-                return false;
-            }
-        }
+        try { access.requireHandler(row, context);return true; }
+        catch (RuntimeException denied) { return false; }
     }
 
     /** 写动作前再次校验人员范围，避免绕过详情接口直接调用。 */
@@ -466,7 +460,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
             return;
         }
         if (!canOperate(row, context)) {
-            throw new IllegalArgumentException("仅案件办理人员或管理员可执行此动作");
+            throw new IllegalArgumentException("仅本案主办律师可执行此动作");
         }
     }
 
@@ -734,7 +728,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         action.setRelatedId(request.relatedId());
         action.setIdempotencyKey(blankToNull(request.idempotencyKey()));
         action.setOperatorUserId(context.getUserId());
-        action.setOperatorName(context.getUsername());
+        action.setOperatorName(reviewAccess.operatorName(context));
         action.setOperatedAt(LocalDateTime.now());
         action.setRemark(blankToNull(request.remark()));
         EntityFillUtils.fillAuditFields(action, context, true);

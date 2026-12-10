@@ -60,6 +60,9 @@ public class CaseInvoiceVO extends BaseVO {
     private String applicantUserId;
     private String applicantName;
     private String fileRelationId;
+    private String invoiceFileName;
+    private String invoiceFileNo;
+    private Boolean canDownload;
     private String remark;
     private List<CaseInvoiceAllocationVO> allocations;
 }

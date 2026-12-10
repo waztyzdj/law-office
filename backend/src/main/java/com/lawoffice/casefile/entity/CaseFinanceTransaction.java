@@ -16,12 +16,12 @@ public class CaseFinanceTransaction extends BaseTenantEntity {
     private String allocationId;
     private String transactionType;
     private String transactionStatus;
-    /** 财务主管审核状态：pending、approved、rejected。交易状态保留用于展示退款/退票结果。 */
+    /** 审批兼容状态：新收支明细直接保存为 approved，历史申请继续保留 pending/rejected。 */
     private String approvalStatus;
     private String reviewerUserId;
     private String reviewerName;
     private LocalDateTime reviewedAt;
-    /** 退款实际状态：pending、completed；收款及退票默认 completed。 */
+    /** 结算状态：新收支明细直接保存为 completed，历史待退款记录保留 pending。 */
     private String settlementStatus;
     private String approvalReference;
     private String refundReason;

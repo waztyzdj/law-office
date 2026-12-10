@@ -4,7 +4,14 @@ import type { CaseDetail, CaseIntakeDetail, MemberRole } from '#/api/case/manage
 import { computed } from 'vue';
 import { Button } from 'ant-design-vue';
 
-import { caseStatus, caseTypes, criminalTypes, litigationStages, sourceTypes } from '../constants';
+import {
+  caseStatus,
+  caseTypes,
+  criminalTypes,
+  litigationStages,
+  sortLitigationStages,
+  sourceTypes,
+} from '../constants';
 
 const props = withDefaults(defineProps<{
   detail: CaseDetail;
@@ -46,7 +53,7 @@ const fields = computed(() => {
     { label: '案件类型', value: caseTypes[row.caseType] || row.caseType },
     { label: '案由', value: row.causeNameSnapshot },
     { label: '案件来源', value: sourceTypes[row.sourceType] },
-    { label: '委托阶段', value: intakeValue((intake) => (intake.caseInfo?.litigationStages ?? [])
+    { label: '委托阶段', value: intakeValue((intake) => sortLitigationStages(intake.caseInfo?.litigationStages)
       .map((stage) => litigationStages[stage] || stage).join('、')) },
     { label: '是否法律援助', value: intakeValue((intake) => yesNo(intake.caseInfo?.legalAid)) },
     { label: '是否为涉外法律服务', value: intakeValue((intake) => yesNo(intake.caseInfo?.overseasLegalService)) },
@@ -62,14 +69,12 @@ const fields = computed(() => {
   }
   return items;
 });
-const lawyerFields = computed(() => [
+const peopleFields = computed(() => [
   { label: '主办律师', value: memberNames('lead_lawyer') },
   { label: '协办律师', value: memberNames('co_lawyer') },
   { label: '律助', value: memberNames('legal_assistant') },
   ...(props.detail.record.caseType === 'criminal'
     ? [{ label: '犯罪嫌疑人', value: partyNames('criminal_suspect') }] : []),
-]);
-const partyFields = computed(() => [
   { label: '委托人', value: partyNames('entrusting') },
   { label: '利益相对方', value: partyNames('relative_opponent') },
   { label: '利害关系人', value: partyNames('interested_party') },
@@ -94,20 +99,12 @@ const receivedAt = computed(() => {
       </div>
     </dl>
 
-    <div class="people-summary" aria-label="案件人员及当事人摘要">
-      <dl class="facts people-facts">
-        <div v-for="field in lawyerFields" :key="field.label" class="fact">
-          <dt>{{ field.label }}：</dt>
-          <dd>{{ field.value }}</dd>
-        </div>
-      </dl>
-      <dl class="facts people-facts">
-        <div v-for="field in partyFields" :key="field.label" class="fact">
-          <dt>{{ field.label }}：</dt>
-          <dd>{{ field.value }}</dd>
-        </div>
-      </dl>
-    </div>
+    <dl class="facts people-summary" aria-label="案件人员及当事人摘要">
+      <div v-for="field in peopleFields" :key="field.label" class="fact">
+        <dt>{{ field.label }}：</dt>
+        <dd>{{ field.value }}</dd>
+      </div>
+    </dl>
 
     <div class="parties-link">
       <Button type="link" :disabled="!detail.parties.length" @click="emit('showParties')">查看全部当事人</Button>
@@ -141,8 +138,11 @@ const receivedAt = computed(() => {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.basic-facts {
+.basic-facts,
+.people-summary {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.basic-facts {
   padding-block: 4px 24px;
 }
 .fact {
@@ -160,10 +160,6 @@ const receivedAt = computed(() => {
   margin: 0;
 }
 .people-summary {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 24px;
   padding-block: 24px 16px;
   border-top: 1px dashed hsl(var(--border));
 }
@@ -189,12 +185,12 @@ const receivedAt = computed(() => {
 }
 .record-meta dt { text-align: right; }
 @media (max-width: 1100px) {
-  .basic-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .basic-facts,
+  .people-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .basic-facts,
   .people-summary { grid-template-columns: 1fr; }
-  .people-summary { gap: 18px; }
   .fact { flex-wrap: wrap; gap: 4px 0; }
   .record-meta { justify-content: start; }
 }

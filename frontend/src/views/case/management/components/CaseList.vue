@@ -60,8 +60,6 @@ const scopes: { key: CaseQuery['scope']; label: string }[] = [
   { key: 'co_lawyer', label: '协办' },
   { key: 'legal_assistant', label: '助理' },
   { key: 'business_manager', label: '业务员' },
-  { key: 'public', label: '公共案源' },
-  { key: 'history', label: '历史案件' },
 ];
 const count = computed(() =>
   Object.values(props.page.typeCounts).reduce((sum, n) => sum + n, 0),
@@ -105,20 +103,18 @@ function sort(by: CaseQuery['sortBy']) {
       </RadioGroup>
       <Select class="stage-filter" :value="selectedStage" :options="[{ value: '__all__', label: '全部阶段' }, ...stageOptions]"
         aria-label="案件阶段快捷筛选" @update:value="handleStage" />
-      <InputSearch
-        v-model:value="search"
-        class="search"
-        allow-clear
-        placeholder="搜索案件名称、流水号、编号或委托人"
-        @search="(keyword) => emit('filter', { keyword: keyword.trim() })"
-      />
-      <Button
-        type="text"
-        :aria-expanded="advanced"
-        @click="advanced = !advanced"
-      >
-        <FilterOutlined /> {{ advanced ? '收起筛选' : '高级筛选' }}</Button
-      >
+      <div class="search-tools">
+        <InputSearch
+          v-model:value="search"
+          class="search"
+          allow-clear
+          placeholder="搜索案件名称、流水号、编号或委托人"
+          @search="(keyword) => emit('filter', { keyword: keyword.trim() })"
+        />
+        <Button class="advanced-toggle" type="link" :aria-expanded="advanced" @click="advanced = !advanced">
+          <FilterOutlined /> {{ advanced ? '收起筛选' : '高级筛选' }}
+        </Button>
+      </div>
     </div>
     <CaseAdvancedFilter :query="query" :open="advanced" :loading="loading" @apply="emit('filter', $event)" />
     <div v-if="canCreate" class="actions">
@@ -202,17 +198,19 @@ function sort(by: CaseQuery['sortBy']) {
   padding: 14px 20px;
   border-bottom: 1px solid var(--ant-color-border-secondary, #edf0f4);
 }
-.tools { flex-wrap: wrap; }
-.tools :deep(.ant-radio-group) { flex: none; }
-.tools .scope-control { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.tools :deep(.ant-radio-group) { flex: none; max-width: 100%; }
+.tools .scope-control { overflow-x: auto; overflow-y: hidden; }
 .tools .stage-filter { flex: none; }
 .tools :deep(.ant-radio-button-wrapper) { white-space: nowrap; }
-.search {
-  flex: 1;
-  min-width: 140px;
-  max-width: 620px;
+.search-tools {
+  display: flex;
+  flex: 1 1 290px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
-.tools :deep(.ant-btn-text) { flex: none; white-space: nowrap; }
+.search { flex: 1; min-width: 0; max-width: 620px; }
+.advanced-toggle { flex: none; color: hsl(var(--primary)); }
 .stage-filter { min-width: 150px; }
 .actions {
   justify-content: flex-end;
@@ -240,10 +238,6 @@ function sort(by: CaseQuery['sortBy']) {
   .actions {
     padding-left: 12px;
     padding-right: 12px;
-  }
-  .search {
-    min-width: 140px;
-    max-width: none;
   }
 }
 </style>

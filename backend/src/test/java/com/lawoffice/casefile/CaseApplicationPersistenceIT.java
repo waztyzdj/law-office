@@ -10,9 +10,11 @@ import com.lawoffice.casefile.req.CaseLetterRequest;
 import com.lawoffice.casefile.service.ICaseApplicationNotificationService;
 import com.lawoffice.casefile.service.ICaseReviewAccessService;
 import com.lawoffice.casefile.service.ICaseUserAddressService;
+import com.lawoffice.casefile.service.ICaseNumberService;
 import com.lawoffice.casefile.service.ICaseRelations;
 import com.lawoffice.casefile.service.impl.CaseAccessServiceImpl;
 import com.lawoffice.casefile.service.impl.CaseInvoiceServiceImpl;
+import com.lawoffice.casefile.service.impl.CaseInvoiceContentPolicy;
 import com.lawoffice.casefile.service.impl.CaseLetterServiceImpl;
 import com.lawoffice.casefile.service.impl.CaseTodoServiceImpl;
 import com.lawoffice.framework.config.MybatisPlusConfig;
@@ -21,14 +23,19 @@ import com.lawoffice.framework.config.TenantLineHandlerImpl;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.system.entity.Permission;
 import com.lawoffice.system.service.IUserService;
+import com.lawoffice.system.service.ISysFilesService;
+import com.lawoffice.system.vo.FileUploadVO;
 import com.lawoffice.system.mapper.TenantMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -52,6 +59,8 @@ class CaseApplicationPersistenceIT {
     private final IUserService users=mock(IUserService.class);
     private final ICaseReviewAccessService roles=mock(ICaseReviewAccessService.class);
     private final ICaseApplicationNotificationService notifications=mock(ICaseApplicationNotificationService.class);
+    private final ISysFilesService invoiceFiles=mock(ISysFilesService.class);
+    private final ICaseNumberService fileNumbers=mock(ICaseNumberService.class);
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
     private SqlSessionTemplate session;
@@ -81,12 +90,18 @@ class CaseApplicationPersistenceIT {
         when(roles.isRiskManager(any())).thenAnswer(call -> ((RequestContext)call.getArgument(0)).getUserId().startsWith("risk"));
         when(roles.isFinanceManager(any())).thenAnswer(call -> ((RequestContext)call.getArgument(0)).getUserId().startsWith("finance"));
         when(roles.operatorName(any())).thenAnswer(call -> ((RequestContext)call.getArgument(0)).getUserId());
+        when(fileNumbers.allocateFileNumber(any(),anyString())).thenReturn("FJN26012001");
+        var uploadedInvoice = new FileUploadVO();
+        uploadedInvoice.setFileId("invoice-file");uploadedInvoice.setRelationId("invoice-file-relation");
+        uploadedInvoice.setFileName("invoice.pdf");uploadedInvoice.setFileType("application/pdf");
+        when(invoiceFiles.uploadFile(anyString(),any(),any())).thenReturn(uploadedInvoice);
         access=new CaseAccessServiceImpl(session.getMapper(CaseRecordMapper.class),users,jdbc,roles);
         todos=new CaseTodoServiceImpl(access,roles,session.getMapper(CaseTodoMapper.class));
         invoices=new CaseInvoiceServiceImpl(access,roles,users,mock(ICaseUserAddressService.class),
                 session.getMapper(CaseInvoiceMapper.class),session.getMapper(CaseContractMapper.class),
                 session.getMapper(CaseInvoiceAllocationMapper.class),
-                session.getMapper(CaseRecordMapper.class),session.getMapper(CaseBusinessActionMapper.class),jdbc,notifications);
+                session.getMapper(CaseRecordMapper.class),session.getMapper(CaseBusinessActionMapper.class),jdbc,notifications,
+                invoiceFiles,fileNumbers);
         letters=new CaseLetterServiceImpl(access,roles,notifications,users,session.getMapper(CaseLetterMapper.class),
                 session.getMapper(CaseRecordMapper.class),session.getMapper(CaseBusinessActionMapper.class),
                 mock(ICaseUserAddressService.class),mock(ICaseRelations.class),mock(TenantMapper.class));
@@ -96,6 +111,46 @@ class CaseApplicationPersistenceIT {
     @AfterEach
     void clearTenant() {
         TenantContextHolder.clear();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CaseRules.CO, CaseRules.ASSIST, CaseRules.SALES})
+    void shouldShowInvoicesAndOnlyOwnAllocationWithCaseViewPermission(String relationType) {
+        tx.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            String caseId = UUID.randomUUID().toString();
+            String sharedInvoice = UUID.randomUUID().toString();
+            String otherInvoice = UUID.randomUUID().toString();
+            var viewer = context("member");
+            when(users.getUserPermissionsInCurrentTenant(viewer.getUserId()))
+                    .thenReturn(List.of(permission(CaseRules.VIEW)));
+            insertCase(caseId, tenant);
+            insertCaseMember(caseId, viewer.getUserId(), relationType);
+            insertCaseMember(caseId, "lead-user", CaseRules.LEAD);
+            insertInvoice(sharedInvoice, caseId, tenant);
+            insertInvoice(otherInvoice, caseId, tenant);
+            // 历史分配保留当时的角色快照，查看权限按用户 ID 判断。
+            insertInvoiceAllocation(UUID.randomUUID().toString(), sharedInvoice, caseId, viewer.getUserId(),
+                    CaseRules.CO, "成员甲", new BigDecimal("37.5000"), new BigDecimal("37.50"));
+            insertInvoiceAllocation(UUID.randomUUID().toString(), sharedInvoice, caseId, "lead-user",
+                    CaseRules.LEAD, "主办律师", new BigDecimal("62.5000"), new BigDecimal("62.50"));
+            insertInvoiceAllocation(UUID.randomUUID().toString(), otherInvoice, caseId, "lead-user",
+                    CaseRules.LEAD, "主办律师", new BigDecimal("100.0000"), new BigDecimal("100.00"));
+
+            var listed = invoices.list(caseId, viewer);
+            assertEquals(2, listed.size());
+            var listedShared = listed.stream().filter(item -> sharedInvoice.equals(item.getId())).findFirst().orElseThrow();
+            var listedOther = listed.stream().filter(item -> otherInvoice.equals(item.getId())).findFirst().orElseThrow();
+            for (var invoice : List.of(listedShared, invoices.detail(sharedInvoice, viewer))) {
+                assertEquals("测试发票", invoice.getInvoiceTitle());
+                assertEquals(1, invoice.getAllocations().size());
+                var allocation = invoice.getAllocations().get(0);
+                assertEquals(viewer.getUserId(), allocation.getSubjectId());
+                assertEquals(new BigDecimal("37.5000"), allocation.getAllocationRatio());
+            }
+            assertTrue(listedOther.getAllocations().isEmpty());
+            assertTrue(invoices.detail(otherInvoice, viewer).getAllocations().isEmpty());
+        });
     }
 
     @Test
@@ -122,14 +177,22 @@ class CaseApplicationPersistenceIT {
             assertPersonalAllocationTodo("co-user",coAllocationId,caseId,invoiceId);
             assertPersonalAllocationTodo("assistant-user",assistantAllocationId,caseId,invoiceId);
             assertEquals(0,todos.count(false,context("unassigned-user")));
+            assertEquals(0,todos.count(false,context("finance-a")));
 
             jdbc.update("UPDATE case_invoice_allocation SET consent_status='agreed',consent_at=NOW() WHERE tenant_id=? AND id=?",tenant,coAllocationId);
             session.clearCache();
+            assertEquals(0,todos.count(false,context("finance-a")));
             assertEquals(0,todos.count(false,context("co-user")));
             var completed=todos.page(1,10,true,context("co-user"));
             assertEquals(1,completed.getTotal());
             assertEquals(coAllocationId,completed.getRecords().get(0).getId());
             assertEquals("agreed",completed.getRecords().get(0).getStatus());
+            jdbc.update("UPDATE case_invoice_allocation SET consent_status='agreed',consent_at=NOW() WHERE tenant_id=? AND id IN (?,?)",
+                    tenant,leadAllocationId,assistantAllocationId);
+            session.clearCache();
+            var financeTasks = todos.page(1,10,false,context("finance-a"));
+            assertEquals(1,financeTasks.getTotal());
+            assertEquals(CaseApplicationRules.INVOICE_TASK_STAGE,financeTasks.getRecords().get(0).getStageCode());
         });
     }
 
@@ -142,6 +205,10 @@ class CaseApplicationPersistenceIT {
             String contractId=UUID.randomUUID().toString(),letterId=UUID.randomUUID().toString(),invoiceId=UUID.randomUUID().toString();
             insertCase(caseId,tenant);insertCase(otherCase,otherTenant);
             insertContractApplication(contractId,caseId,tenant);insertLetter(letterId,caseId,tenant);insertInvoice(invoiceId,caseId,tenant);
+            String invoiceAllocationId=UUID.randomUUID().toString();
+            insertInvoiceAllocation(invoiceAllocationId,invoiceId,caseId,"lead-user","lead_lawyer","主办律师",
+                    new BigDecimal("100.0000"),new BigDecimal("100.00"));
+            jdbc.update("UPDATE case_invoice_allocation SET consent_status='agreed' WHERE tenant_id=? AND id=?",tenant,invoiceAllocationId);
             insertContractApplication(UUID.randomUUID().toString(),otherCase,otherTenant);
             insertLetter(UUID.randomUUID().toString(),otherCase,otherTenant);insertInvoice(UUID.randomUUID().toString(),otherCase,otherTenant);
             RequestContext risk=context("risk-a"),riskPeer=context("risk-b"),finance=context("finance-a");
@@ -170,10 +237,37 @@ class CaseApplicationPersistenceIT {
     }
 
     @Test
+    void shouldOnlyServeTheCurrentElectronicInvoiceToItsLeadLawyer() {
+        tx.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            String caseId = UUID.randomUUID().toString();
+            String invoiceId = UUID.randomUUID().toString();
+            insertCase(caseId, tenant);
+            insertInvoice(invoiceId, caseId, tenant);
+            insertCaseMember(caseId, "lead", CaseRules.LEAD);
+            insertCaseMember(caseId, "co", CaseRules.CO);
+            jdbc.update("""
+                    INSERT INTO sys_file_relation(id,tenant_id,file_id,biz_type,biz_id,biz_purpose,delete_flag)
+                    VALUES(UUID(),?,'old-file','case',?,'invoice',1),(?,?,'new-file','case',?,'invoice',0)
+                    """, tenant, caseId, invoiceId, tenant, caseId);
+            jdbc.update("UPDATE case_invoice SET invoice_status='issued',file_relation_id=? WHERE tenant_id=? AND id=?",
+                    invoiceId, tenant, invoiceId);
+            var policy = new CaseInvoiceContentPolicy(jdbc, access, roles);
+            assertThrows(IllegalArgumentException.class, () -> policy.requireContentAccess("old-file", context("lead")));
+            assertThrows(IllegalArgumentException.class, () -> policy.requireContentAccess("new-file", context("co")));
+            assertDoesNotThrow(() -> policy.requireContentAccess("new-file", context("lead")));
+        });
+    }
+
+    @Test
     void shouldAllowOnlyOneFinanceReviewerToCommitTheSamePendingInvoice() throws Exception {
         String caseId=UUID.randomUUID().toString(),invoiceId=UUID.randomUUID().toString();
         // 并发连接必须能看到种子数据；仅提交本测试专属租户数据，并在 finally 精确清理。
         insertCase(caseId,tenant);insertInvoice(invoiceId,caseId,tenant);
+        String allocationId=UUID.randomUUID().toString();
+        insertInvoiceAllocation(allocationId,invoiceId,caseId,"lead-user","lead_lawyer","主办律师",
+                new BigDecimal("100.0000"),new BigDecimal("100.00"));
+        jdbc.update("UPDATE case_invoice_allocation SET consent_status='agreed' WHERE tenant_id=? AND id=?",tenant,allocationId);
         var pool=Executors.newFixedThreadPool(2);var ready=new CountDownLatch(2);var start=new CountDownLatch(1);
         try {
             // 消息动作更新失败时，审核事实、案件版本和日志必须一起回滚。
@@ -181,7 +275,8 @@ class CaseApplicationPersistenceIT {
                     .complete(eq("case_invoice_application"),eq(invoiceId),any());
             assertThrows(IllegalStateException.class,() -> tx.executeWithoutResult(status ->
                     invoices.review(new CaseInvoiceRequest.Review(invoiceId,0L,"approve",null,
-                            "INV-ROLLBACK-" + invoiceId,"company",LocalDateTime.of(2026,12,6,10,0)),context("finance-a"))));
+                            "INV-ROLLBACK-" + invoiceId,"company",LocalDateTime.of(2026,12,6,10,0)),
+                            new MockMultipartFile("file","invoice.pdf","application/pdf",new byte[]{1}),context("finance-a"))));
             assertEquals("pending",jdbc.queryForObject("SELECT invoice_status FROM case_invoice WHERE tenant_id=? AND id=?",String.class,tenant,invoiceId));
             assertEquals(0L,jdbc.queryForObject("SELECT revision FROM case_record WHERE tenant_id=? AND id=?",Long.class,tenant,caseId));
             assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM case_business_action WHERE tenant_id=? AND related_id=?",Integer.class,tenant,invoiceId));
@@ -325,7 +420,9 @@ class CaseApplicationPersistenceIT {
                         ? new CaseInvoiceRequest.Review(invoiceId,0L,result,"并发审核",
                         "INV-CONCURRENT-" + invoiceId,"company", LocalDateTime.of(2026,12,6,10,30))
                         : new CaseInvoiceRequest.Review(invoiceId,0L,result,"并发审核");
-                tx.executeWithoutResult(status -> invoices.review(request,context(user)));
+                tx.executeWithoutResult(status -> invoices.review(request,
+                        "approve".equals(result) ? new MockMultipartFile("file","invoice.pdf","application/pdf",new byte[]{1}) : null,
+                        context(user)));
                 return true;
             } catch (IllegalArgumentException stale) {
                 return false;

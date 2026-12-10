@@ -34,6 +34,7 @@ import com.lawoffice.casefile.req.CaseRequest.Change;
 import com.lawoffice.casefile.req.CaseRequest.Cause;
 import com.lawoffice.framework.exception.PermissionDeniedException;
 import com.lawoffice.casefile.req.CaseRequest.Draft;
+import com.lawoffice.casefile.req.CaseRequest.Member;
 import com.lawoffice.casefile.req.CaseRequest.Party;
 import com.lawoffice.casefile.req.CaseIntakeRequest;
 import com.lawoffice.casefile.service.impl.*;
@@ -126,15 +127,17 @@ class CasePersistenceIT {
         jdbc = new JdbcTemplate(ds);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         records = session.getMapper(CaseRecordMapper.class);
-        access = new CaseAccessServiceImpl(records, users, jdbc, new CaseReviewAccessServiceImpl(jdbc));
+        var reviewers = new CaseReviewAccessServiceImpl(jdbc);
+        access = new CaseAccessServiceImpl(records, users, jdbc, reviewers);
         cases = new CaseManagementImpl(records, session.getMapper(CaseCauseMapper.class),
                 new CaseNumberServiceImpl(session.getMapper(CaseNumberSequenceMapper.class)), access,
                 new CaseRelationsImpl(jdbc, new NamedParameterJdbcTemplate(ds)),
-                session.getMapper(CaseChangeRecordMapper.class), new ObjectMapper().findAndRegisterModules(), jdbc,new CasePageServiceImpl(records,access,jdbc));
+                session.getMapper(CaseChangeRecordMapper.class), new ObjectMapper().findAndRegisterModules(), jdbc,
+                new CasePageServiceImpl(records,access,jdbc), reviewers);
         intake = new CaseIntakeServiceImpl(access, new CaseRelationsImpl(jdbc, new NamedParameterJdbcTemplate(ds)),
                 records, session.getMapper(CaseIntakeInfoMapper.class),
                 session.getMapper(CaseIntakeClientMapper.class), session.getMapper(CaseIntakeFeeMapper.class),
-                session.getMapper(CaseChangeRecordMapper.class), jdbc, new ObjectMapper().findAndRegisterModules());
+                session.getMapper(CaseChangeRecordMapper.class), jdbc, new ObjectMapper().findAndRegisterModules(), reviewers);
         TenantContextHolder.setCurrentTenantId(tenant);
     }
 
@@ -195,17 +198,20 @@ class CasePersistenceIT {
 
     @Test
     void shouldSaveMaskedDraftClearOptionalFieldsAndRejectStaleRevision() {
-        grant(CaseRules.EDIT);
         tx.executeWithoutResult(status -> {
             status.setRollbackOnly();
+            prepareCaseCreator();
             String causeId = insertCause("civil", "合同纠纷");
             var client = new Party(null, "entrusting", "person", "测试委托人", "id_card",
                     "11010519491231002X", null);
             var opponent = new Party(null, "relative_opponent", "person", "测试相对方", "other", null, null);
             var draft = new Draft(null, null, "civil", "客户端填写名称不生效", "personal", null, null,
-                    causeId, null, null, null, "备注", List.of(), List.of(client, opponent),"won",false);
+                    causeId, null, null, null, "备注", List.of(new Member("other-user",CaseRules.LEAD)), List.of(client, opponent),"won",false);
             var detail = cases.save(draft, ctx);
             var saved = (CaseRecordVO) detail.get("record");
+            assertEquals(List.of(ctx.getUserId()), jdbc.queryForList(
+                    "SELECT user_id FROM case_user_relation WHERE tenant_id=? AND case_id=? AND relation_type=? AND delete_flag=0",
+                    String.class, tenant, saved.getId(), CaseRules.LEAD));
             int year = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).getYear();
             assertEquals("【" + year + "】粤敬德民字第0001号", saved.getCaseNo());
             assertEquals("测试委托人与测试相对方合同纠纷案", saved.getCaseTitle());
@@ -219,7 +225,7 @@ class CasePersistenceIT {
                     + "WHERE tenant_id=? AND case_id=? AND relation_type='relative_opponent' AND delete_flag=0",
                     String.class, tenant, saved.getId());
             var edit = new Draft(saved.getId(), saved.getRevision(), "civil", "新的客户端名称仍不生效", "personal",
-                    null, null, causeId, null, null, null, null, List.of(), List.of(
+                    null, null, causeId, null, null, null, null, List.of(new Member(ctx.getUserId(),CaseRules.LEAD)), List.of(
                     new Party(clientId, "entrusting", "person", "测试委托人", "id_card", null, null),
                     new Party(opponentId, "relative_opponent", "person", "测试相对方", "other", null, null)));
             cases.save(edit, ctx);
@@ -243,9 +249,9 @@ class CasePersistenceIT {
 
     @Test
     void shouldRequirePartiesAndCauseAndRejectInvalidIdentityNumbers() {
-        grant(CaseRules.EDIT);
         tx.executeWithoutResult(status -> {
             status.setRollbackOnly();
+            prepareCaseCreator();
             String causeId = insertCause("civil", "合同纠纷");
             var client = new Party(null, "entrusting", "person", "测试委托人", "id_card",
                     "110105194912310021", null);
@@ -272,9 +278,9 @@ class CasePersistenceIT {
 
     @Test
     void shouldGenerateTitlesForEachCaseNameRule() {
-        grant(CaseRules.EDIT);
         tx.executeWithoutResult(status -> {
             status.setRollbackOnly();
+            prepareCaseCreator();
             Map<String, String> causeIds = new HashMap<>();
             causeIds.put("civil", insertCause("civil", "买卖合同纠纷"));
             causeIds.put("criminal", insertCause("criminal", "盗窃罪"));
@@ -314,6 +320,15 @@ class CasePersistenceIT {
                     null, null, null, "政府采购项目", null, List.of(), parties);
             assertEquals("政府采购项目", ((CaseRecordVO) cases.save(bidEntry, ctx).get("record")).getCaseTitle());
         });
+    }
+
+    private void prepareCaseCreator() {
+        String userId = UUID.randomUUID().toString();
+        ctx.setUserId(userId);
+        ctx.setUsername(userId);
+        jdbc.update("INSERT INTO sys_user(id,username,status,delete_flag) VALUES(?,?,1,0)",userId,userId);
+        jdbc.update("INSERT INTO sys_user_tenant(id,user_id,tenant_id,status,delete_flag) VALUES(UUID(),?,?,'1',0)",userId,tenant);
+        grant(CaseRules.EDIT);
     }
 
     private String insertCause(String category, String name) {
@@ -363,20 +378,14 @@ class CasePersistenceIT {
 
     @Test
     void shouldSaveIntakeDetailsAtomicallyWhileKeepingDraftAndLinkThreeDetailsToTheCase() {
-        grant(CaseRules.EDIT);
         tx.executeWithoutResult(status -> {
             status.setRollbackOnly();
+            prepareCaseCreator();
             String causeId=insertCause("civil","合同纠纷");
             var draft=new Draft(null,null,"civil",null,"personal",null,null,causeId,null,null,null,null,
                     List.of(),List.of(new Party(null,"entrusting","company","委托客户",null,null,"AB123456"),
                     new Party(null,"relative_opponent","company","相对方",null,null,"CD654321")));
             var saved=(CaseRecordVO)cases.save(draft,ctx).get("record");
-            String leadUserId=UUID.randomUUID().toString();
-            jdbc.update("INSERT INTO sys_user(id,username,status,delete_flag) VALUES(?,?,1,0)",leadUserId,leadUserId);
-            jdbc.update("INSERT INTO sys_user_tenant(id,user_id,tenant_id,status,delete_flag) VALUES(?,?,?,'1',0)",
-                    UUID.randomUUID().toString(),leadUserId,tenant);
-            jdbc.update("INSERT INTO case_user_relation(id,tenant_id,case_id,user_id,relation_type) "
-                    + "VALUES(?,?,?,?,?)",UUID.randomUUID().toString(),tenant,saved.getId(),leadUserId,CaseRules.LEAD);
             String clientPartyId=jdbc.queryForObject("SELECT party_id FROM case_party_relation WHERE tenant_id=? "
                     + "AND case_id=? AND relation_type='entrusting' AND delete_flag=0",String.class,tenant,saved.getId());
             var request=new CaseIntakeRequest.Save(saved.getId(),saved.getRevision(),
@@ -407,9 +416,9 @@ class CasePersistenceIT {
             assertFalse(cases.history(saved.getId(),ctx).toString().contains("13800000000"));
             assertTrue(intake.isReadyForSubmission(records.selectById(saved.getId())));
             assertRejectedIntakeCanBeSavedAndResubmitted(saved.getId(),result.getRevision(),request);
-            jdbc.update("UPDATE sys_user_tenant SET status='8' WHERE tenant_id=? AND user_id=?",tenant,leadUserId);
+            jdbc.update("UPDATE sys_user_tenant SET status='8' WHERE tenant_id=? AND user_id=?",tenant,ctx.getUserId());
             assertFalse(intake.isReadyForSubmission(records.selectById(saved.getId())));
-            jdbc.update("UPDATE sys_user_tenant SET status='1' WHERE tenant_id=? AND user_id=?",tenant,leadUserId);
+            jdbc.update("UPDATE sys_user_tenant SET status='1' WHERE tenant_id=? AND user_id=?",tenant,ctx.getUserId());
             jdbc.update("UPDATE case_party_relation SET delete_flag=1 WHERE tenant_id=? AND case_id=? AND party_id=?",
                     tenant,saved.getId(),clientPartyId);
             assertFalse(intake.isReadyForSubmission(records.selectById(saved.getId())));
@@ -669,16 +678,12 @@ class CasePersistenceIT {
 
             var submitted = finance.submitReceipt(new CaseFinanceRequest.SubmitReceipt(caseId, 4L,
                     CaseFinanceRules.RECEIPT, new BigDecimal("80.00"), CaseFinanceRules.LAWYER_FEE,
-                    null, null, null, null, null, null, null, null, null, null, null, "receipt-test", null), ctx);
-            assertTrue(submitted.getTransactions().isEmpty());
-            assertEquals(0, submitted.getSummary().getCumulativeReceived().signum());
-            String receiptId = submitted.getPendingReceipts().get(0).getId();
+                    null, null, null, null, null, null, null, null, null, null, null, "receipt-test", null), reviewer);
+            assertEquals(1, submitted.getTransactions().size());
+            assertEquals(new BigDecimal("80.00"), submitted.getSummary().getCumulativeReceived());
+            String receiptId = submitted.getTransactions().get(0).getId();
             assertEquals(0, todos.count(false, ctx));
-            assertEquals(1, todos.count(false, reviewer));
-            var task = todos.page(1, 1, false, reviewer).getRecords().get(0);
-            assertEquals(receiptId, task.getId());
-            assertEquals(CaseFinanceRules.TASK_STAGE, task.getStageCode());
-            assertEquals(CaseFinanceRules.PENDING, task.getStatus());
+            assertEquals(0, todos.count(false, reviewer));
 
             var confirmation = new CaseFinanceRequest.ConfirmReceipt(caseId, 5L, receiptId, "approve", null);
             var confirmed = finance.confirmReceipt(confirmation, reviewer);
@@ -689,10 +694,7 @@ class CasePersistenceIT {
                     finance.confirmReceipt(confirmation, reviewer).getSummary().getCumulativeReceived());
             assertEquals(0, todos.count(false, reviewer));
             assertEquals(0, todos.count(true, ctx));
-            var completed = todos.page(1, 1, true, reviewer);
-            assertEquals(1, completed.getTotal());
-            assertEquals(receiptId, completed.getRecords().get(0).getId());
-            assertEquals(CaseFinanceRules.CONFIRMED, completed.getRecords().get(0).getStatus());
+            assertEquals(0, todos.page(1, 1, true, reviewer).getTotal());
             String refundId = UUID.randomUUID().toString();
             String invoiceVoidId = UUID.randomUUID().toString();
             String invoiceRefundId = UUID.randomUUID().toString();
@@ -710,8 +712,7 @@ class CasePersistenceIT {
                             entry -> entry.getId(), entry -> entry.getRequestType())));
             assertTrue(adjustmentTasks.stream().allMatch(entry -> CaseFinanceRules.TASK_STAGE.equals(entry.getStageCode())));
         });
-        verify(notifications).send(any(), any(), same(ctx));
-        verify(notifications).complete(any(), same(reviewer));
+        verifyNoInteractions(notifications);
     }
 
     @Test

@@ -21,6 +21,7 @@ public class CaseLifecycleDetailVO {
     private boolean canEditRiskOpinion;
     private boolean canEditFinanceOpinion;
     private boolean canEditClosureMaterials;
+    private boolean canViewOperationLog;
     private String lawyerInsight;
 
     @Getter @Setter

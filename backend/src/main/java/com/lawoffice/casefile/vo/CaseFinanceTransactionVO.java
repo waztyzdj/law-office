@@ -46,5 +46,6 @@ public class CaseFinanceTransactionVO extends BaseVO {
     private String idempotencyKey;
     private String remark;
     private boolean canEdit;
+    private boolean canDelete;
     private boolean canReview;
 }

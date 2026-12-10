@@ -25,23 +25,30 @@ public class CaseFinanceController {
 
     @PostMapping("/detail")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="查询案件财务信息与待收款")
+    @Operation(summary="查询案件财务信息与收支明细")
     public BaseResult<CaseFinanceDetailVO> detail(@Valid @RequestBody CaseRequest.Id input,HttpServletRequest request) {
         return BaseResult.success(finance.detail(input.id(),RequestContextUtils.buildContext(request)));
     }
 
     @PostMapping("/transaction/submit")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="提交收支申请并生成财务主管待办")
+    @Operation(summary="保存案件收支明细并即时更新财务汇总")
     public BaseResult<CaseFinanceDetailVO> submit(@Valid @RequestBody CaseFinanceRequest.SubmitTransaction input,HttpServletRequest request) {
         return BaseResult.success(finance.submitTransaction(input,RequestContextUtils.buildContext(request)));
     }
 
     @PostMapping("/transaction/update")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="财务主管更正待审核或已退回的收支申请")
+    @Operation(summary="财务主管更正已保存的收支明细")
     public BaseResult<CaseFinanceDetailVO> updateTransaction(@Valid @RequestBody CaseFinanceRequest.UpdateTransaction input,HttpServletRequest request) {
         return BaseResult.success(finance.updateTransaction(input,RequestContextUtils.buildContext(request)));
+    }
+
+    @PostMapping("/transaction/delete")
+    @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
+    @Operation(summary="财务主管删除案件收支明细")
+    public BaseResult<CaseFinanceDetailVO> deleteTransaction(@Valid @RequestBody CaseFinanceRequest.DeleteTransaction input,HttpServletRequest request) {
+        return BaseResult.success(finance.deleteTransaction(input,RequestContextUtils.buildContext(request)));
     }
 
     @PostMapping("/receipt/submit")
@@ -56,7 +63,7 @@ public class CaseFinanceController {
 
     @PostMapping("/transaction/review")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="财务主管审核收支申请")
+    @Operation(summary="兼容处理历史待审核收支记录")
     public BaseResult<CaseFinanceDetailVO> review(@Valid @RequestBody CaseFinanceRequest.ReviewTransaction input,HttpServletRequest request) {
         return BaseResult.success(finance.reviewTransaction(input,RequestContextUtils.buildContext(request)));
     }
@@ -70,7 +77,7 @@ public class CaseFinanceController {
 
     @PostMapping("/transaction/complete")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="登记退款实际完成")
+    @Operation(summary="兼容登记历史待退款记录完成")
     public BaseResult<CaseFinanceDetailVO> complete(@Valid @RequestBody CaseFinanceRequest.CompleteTransaction input,HttpServletRequest request) {
         return BaseResult.success(finance.completeTransaction(input,RequestContextUtils.buildContext(request)));
     }

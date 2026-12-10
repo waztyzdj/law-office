@@ -1,6 +1,7 @@
 package com.lawoffice.document.service;
 
 import com.lawoffice.document.dto.BusinessDocumentAccessContext;
+import com.lawoffice.system.entity.SysFileRelation;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -51,6 +52,11 @@ public interface IBusinessDocumentProvider {
      * 判断当前用户是否有权限在业务文档中查看指定业务数据的附件。
      */
     boolean canAccess(String bizId, BusinessDocumentAccessContext context);
+
+    /** 按具体附件关系补充访问判断；默认沿用业务记录级访问范围。 */
+    default boolean canAccess(SysFileRelation relation, BusinessDocumentAccessContext context) {
+        return relation != null && canAccess(relation.getBizId(), context);
+    }
 
     /**
      * 批量筛选当前用户可访问的业务数据 ID，避免业务文档列表按记录逐条调用权限 SQL。

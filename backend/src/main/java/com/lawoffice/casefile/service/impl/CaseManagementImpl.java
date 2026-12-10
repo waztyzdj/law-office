@@ -36,6 +36,7 @@ public class CaseManagementImpl implements ICaseManagement {
     private final ObjectMapper json;
     private final JdbcTemplate jdbc;
     private final ICasePageService pageService;
+    private final ICaseReviewAccessService operators;
 
     @Transactional(readOnly = true)
     public CasePageVO page(Page req, RequestContext ctx) {
@@ -104,11 +105,44 @@ public class CaseManagementImpl implements ICaseManagement {
         row.setRevision(row.getRevision()+1);
         EntityFillUtils.fillAuditFields(row,ctx,fresh);
         if (fresh) records.insert(row); else records.updateById(row);
-        relations.members(row,req.members(),ctx);
+        List<Member> members = fresh ? initialMembers(req.members(), ctx.getUserId()) : preserveLeadMember(row, req.members());
+        relations.members(row,members,ctx);
         relations.parties(row,req.parties(),false,ctx);
         var after=snapshot(row);
         audit(row,fresh?"create":"edit",before,after,ctx);
         return after;
+    }
+
+    /** 首次保存时以登录人为唯一主办律师，其他角色沿用表单顺序。 */
+    private List<Member> initialMembers(List<Member> requested, String creatorId) {
+        List<Member> members = new ArrayList<>(requested);
+        members.removeIf(member -> LEAD.equals(member.relationType()));
+        members.add(0, new Member(creatorId, LEAD));
+        if (members.size() > MAX_MEMBERS) {
+            throw new IllegalArgumentException("案件参与人最多 " + MAX_MEMBERS + " 条（含主办律师）");
+        }
+        return members;
+    }
+
+    /** 编辑和管理员调整参与人时固定原主办律师，拒绝客户端替换或移除主办关系。 */
+    private List<Member> preserveLeadMember(CaseRecord row, List<Member> requested) {
+        List<String> leadIds = jdbc.queryForList("""
+                SELECT user_id FROM case_user_relation
+                WHERE tenant_id=? AND case_id=? AND relation_type=? AND delete_flag=0
+                """, String.class, row.getTenantId(), row.getId(), LEAD);
+        if (leadIds.size() != 1) throw new IllegalArgumentException("案件必须且只能保留一名主办律师");
+        String leadId = leadIds.get(0);
+        if (requested.stream().anyMatch(member -> LEAD.equals(member.relationType())
+                && !leadId.equals(member.userId()))) {
+            throw new IllegalArgumentException("主办律师不能修改");
+        }
+        List<Member> members = new ArrayList<>(requested);
+        members.removeIf(member -> LEAD.equals(member.relationType()));
+        members.add(0, new Member(leadId, LEAD));
+        if (members.size() > MAX_MEMBERS) {
+            throw new IllegalArgumentException("案件参与人最多 " + MAX_MEMBERS + " 条（含主办律师）");
+        }
+        return members;
     }
 
     /** 从当前租户的部门和字典节点生成快照，清除不再适用的字段。 */
@@ -226,11 +260,11 @@ public class CaseManagementImpl implements ICaseManagement {
 
     @Transactional(rollbackFor=Exception.class)
     public void changeMembers(Members req,RequestContext ctx) {
-        access.requireAdministrator(ctx);
         var row=access.require(req.id(),ctx,true,req.revision());
+        access.requireHandler(row,ctx);
         if (!PROCESSING.equals(row.getCaseStatus())) throw new IllegalArgumentException("仅办理中可受控变更参与人");
         var before=snapshot(row);
-        relations.members(row,req.members(),ctx);
+        relations.members(row,preserveLeadMember(row,req.members()),ctx);
         relations.requireSubmittable(row);
         finishChange(row,"change_members",before,ctx);
     }
@@ -259,7 +293,7 @@ public class CaseManagementImpl implements ICaseManagement {
         entry.setCaseId(row.getId());
         entry.setOperationType(operation);
         entry.setOperatorUserId(ctx.getUserId());
-        entry.setOperatorName(ctx.getUsername());
+        entry.setOperatorName(operators.operatorName(ctx));
         entry.setOperateTime(java.time.LocalDateTime.now());
         try {
             if (before!=null) entry.setBeforeSnapshotJson(json.writeValueAsString(before));
@@ -270,11 +304,21 @@ public class CaseManagementImpl implements ICaseManagement {
     }
 
     public List<Map<String,Object>> history(String id,RequestContext ctx) {
-        access.require(id,ctx,false,null);
+        CaseRecord row=access.require(id,ctx,false,null);
+        access.requireOperationLogAccess(row,ctx);
         return jdbc.queryForList("""
-                SELECT operation_type AS operationType,operator_name AS operatorName,operate_time AS operateTime,
-                before_snapshot_json AS beforeSnapshot,after_snapshot_json AS afterSnapshot
-                FROM case_change_record WHERE tenant_id=? AND case_id=? AND delete_flag=0 ORDER BY operate_time DESC,id DESC
+                SELECT c.operation_type AS operationType,
+                       CASE WHEN NULLIF(TRIM(c.operator_name),'') IS NULL
+                                  OR c.operator_name IN (c.create_by,u.username)
+                            THEN COALESCE(NULLIF(TRIM(u.realname),''),c.operator_name)
+                            ELSE c.operator_name END AS operatorName,
+                       c.operate_time AS operateTime, c.before_snapshot_json AS beforeSnapshot,
+                       c.after_snapshot_json AS afterSnapshot
+                FROM case_change_record c
+                LEFT JOIN sys_user_tenant ut ON ut.user_id=c.operator_user_id AND ut.tenant_id=c.tenant_id
+                    AND ut.delete_flag=0 AND ut.status='1'
+                LEFT JOIN sys_user u ON u.id=ut.user_id AND u.delete_flag=0
+                WHERE c.tenant_id=? AND c.case_id=? AND c.delete_flag=0 ORDER BY c.operate_time DESC,c.id DESC
                 """,ctx.getTenantId(),id);
     }
 }

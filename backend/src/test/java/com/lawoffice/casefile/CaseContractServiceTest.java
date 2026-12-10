@@ -143,9 +143,17 @@ class CaseContractServiceTest {
     }
 
     @Test
-    void shouldRequireAnActiveDraftBeforeManualSubmission() {
-        assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit("case-a",7L),context));
-        verifyNoInteractions(notifications);verify(stages,never()).insert(any(CaseStageInstance.class));
+    @SuppressWarnings("unchecked")
+    void shouldAllowManualSubmissionWithoutAnActiveDraft() {
+        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of());
+
+        var result = service.submit(new CaseContractRequest.Submit("case-a",7L),context);
+
+        assertEquals(CaseRules.CONTRACT_PENDING,row.getCaseStatus());
+        assertFalse(result.isCanSubmit());
+        assertFalse(result.isCanUploadFormal());
+        verify(notifications).sendContract(eq(row), any(CaseStageInstance.class), eq(context));
+        verify(stages).insert(any(CaseStageInstance.class));
     }
 
     @Test
@@ -168,11 +176,13 @@ class CaseContractServiceTest {
     }
 
     @Test
-    void shouldAllowTenantAdministratorsToUploadPreliminaryWithEditPermission() {
+    void shouldNotAllowTenantAdministratorsToUploadPreliminary() {
         doThrow(new IllegalArgumentException("非本案办理人员")).when(access).requireHandler(row,context);
-        service.upload(uploadRequest("preliminary"),file,context);
-        verify(access,atLeastOnce()).requireAdministrator(context);
-        verify(contracts).insert(any(CaseContract.class));
+
+        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
+
+        verify(access,never()).requireAdministrator(context);
+        verifyNoInteractions(files,contracts,stages,notifications);
     }
 
     @Test

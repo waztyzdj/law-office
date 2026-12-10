@@ -20,6 +20,7 @@ import com.lawoffice.casefile.req.CaseInvoiceAddressRequest;
 import com.lawoffice.casefile.service.ICaseAccessService;
 import com.lawoffice.casefile.service.ICaseApplicationNotificationService;
 import com.lawoffice.casefile.service.ICaseInvoiceService;
+import com.lawoffice.casefile.service.ICaseNumberService;
 import com.lawoffice.casefile.service.ICaseReviewAccessService;
 import com.lawoffice.casefile.service.ICaseUserAddressService;
 import com.lawoffice.casefile.vo.CaseInvoiceOptionsVO;
@@ -28,6 +29,9 @@ import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
 import com.lawoffice.casefile.vo.CaseInvoiceAllocationVO;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.system.service.IUserService;
+import com.lawoffice.system.service.ISysFilesService;
+import com.lawoffice.system.req.FileUploadReq;
+import com.lawoffice.system.vo.FileUploadVO;
 import com.lawoffice.util.EntityFillUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -37,6 +41,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
 import java.math.RoundingMode;
@@ -51,6 +56,8 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
+    private static final long MAX_INVOICE_FILE_SIZE = 20L * 1024 * 1024;
+    private static final Set<String> INVOICE_FILE_EXTENSIONS = Set.of("pdf", "png", "jpg", "jpeg");
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100.0000");
     private static final BigDecimal RESERVE_RATE = new BigDecimal("0.10");
     private static final Set<String> APPLY_STATUSES = Set.of(
@@ -67,6 +74,8 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
     private final CaseBusinessActionMapper actions;
     private final JdbcTemplate jdbc;
     private final ICaseApplicationNotificationService notifications;
+    private final ISysFilesService files;
+    private final ICaseNumberService numbers;
 
     @Override
     @Transactional(readOnly=true)
@@ -199,7 +208,6 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
             EntityFillUtils.fillAuditFields(allocation, context, true);
             allocationMapper.insert(allocation);
         }
-        notifications.send(row, CaseApplicationRules.INVOICE_BIZ_TYPE, invoice.getId(), "发票申请审核", context);
         for (CaseInvoiceAllocation allocation : allocations) {
             notifications.sendAllocationConsent(row, invoice.getId(), allocation, context);
         }
@@ -235,6 +243,7 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         Map<String, List<CaseInvoiceAllocationVO>> allocations = allocationVOs(invoiceIds, caseId, context);
         Map<String, BigDecimal> receivedAmounts = receivedAmounts(invoiceIds, caseId, context);
         boolean finance = reviewers.isFinanceManager(context);
+        Map<String, FileUploadVO> invoiceFiles = visibleInvoiceFiles(row, context);
         return rows.stream().map(invoice -> {
             var result = toVO(invoice);
             result.setCanEditIssueInfo(canEditIssueInfo(invoice, finance)
@@ -242,6 +251,8 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
             result.setAllocations(allocations.getOrDefault(invoice.getId(), List.of()));
             result.setReceivableAmount(invoice.getInvoiceAmount());
             result.setReceivedAmount(receivedAmounts.getOrDefault(invoice.getId(), BigDecimal.ZERO.setScale(2)));
+            setInvoiceFileDetails(result, invoice, invoiceFiles);
+            result.setCanReview(canReview(invoice, row, finance));
             return result;
         }).toList();
     }
@@ -255,8 +266,23 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
     }
 
     @Override
+    @Transactional(readOnly=true)
+    public FileUploadVO requireDownload(String id, RequestContext context) {
+        CaseInvoice invoice = requireInvoice(id, context, false);
+        CaseRecord row = access.require(invoice.getCaseId(), context, false, null);
+        if (!CaseApplicationRules.APPROVED.equals(invoice.getInvoiceStatus())
+                && !CaseApplicationRules.INVOICE_ISSUED.equals(invoice.getInvoiceStatus())) {
+            throw new IllegalArgumentException("发票审核通过后才可下载");
+        }
+        if (!canViewInvoiceFile(row, context)) throw new IllegalArgumentException("仅主办律师和财务主管可下载发票");
+        FileUploadVO file = invoiceFileMap(row.getId()).get(invoice.getFileRelationId());
+        if (file == null) throw new IllegalArgumentException("发票文件不存在或已失效");
+        return file;
+    }
+
+    @Override
     @Transactional(rollbackFor=Exception.class)
-    public CaseInvoiceVO review(CaseInvoiceRequest.Review request, RequestContext context) {
+    public CaseInvoiceVO review(CaseInvoiceRequest.Review request, MultipartFile invoiceFile, RequestContext context) {
         CaseInvoice initial=requireInvoice(request.id(),context,false);
         // 同一案件的申请提交与审核使用相同的案件锁顺序，避免跨表反向加锁。
         CaseRecord row=access.require(initial.getCaseId(),context,true,null);
@@ -275,17 +301,13 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
             ticketType = normalizeTicketType(request.ticketType());
             if (request.issuedAt() == null) throw new IllegalArgumentException("请填写开票时间");
             requireUniqueInvoiceNumber(invoice, context, invoiceNumber);
-            List<CaseInvoiceAllocation> allocations = allocationMapper.selectList(new LambdaQueryWrapper<CaseInvoiceAllocation>()
-                    .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
-                    .eq(CaseInvoiceAllocation::getCaseId, row.getId())
-                    .eq(CaseInvoiceAllocation::getInvoiceId, invoice.getId())
-                    .eq(CaseInvoiceAllocation::getDeleteFlag, 0));
-            if (!allocations.isEmpty() && allocations.stream().anyMatch(allocation -> !"agreed".equals(allocation.getConsentStatus()))) {
+            if (!allAllocationsAgreed(invoice)) {
                 throw new IllegalArgumentException("发票分配人员尚未全部确认，不能审核通过");
             }
         }
         if (rejected && comment==null) throw new IllegalArgumentException("请填写退回原因");
         if (comment!=null && comment.length()>2000) throw new IllegalArgumentException("审核意见最多2000字");
+        FileUploadVO uploadedInvoice = rejected ? null : uploadInvoiceFile(row, invoice, invoiceFile, context);
         String status=rejected ? CaseApplicationRules.REJECTED : CaseApplicationRules.INVOICE_ISSUED;
         LocalDateTime reviewedAt=LocalDateTime.now();
         String reviewerName=reviewers.operatorName(context);
@@ -300,7 +322,8 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         if (!rejected) {
             update.set(CaseInvoice::getInvoiceNumber, invoiceNumber)
                     .set(CaseInvoice::getTicketType, ticketType)
-                    .set(CaseInvoice::getIssuedAt, request.issuedAt());
+                    .set(CaseInvoice::getIssuedAt, request.issuedAt())
+                    .set(CaseInvoice::getFileRelationId, uploadedInvoice.getRelationId());
         }
         int updated;
         try {
@@ -316,6 +339,7 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
             invoice.setInvoiceNumber(invoiceNumber);
             invoice.setTicketType(ticketType);
             invoice.setIssuedAt(request.issuedAt());
+            invoice.setFileRelationId(uploadedInvoice.getRelationId());
         }
         saveReviewAction(row,invoice,rejected,context);
         notifications.complete(CaseApplicationRules.INVOICE_BIZ_TYPE,invoice.getId(),context);
@@ -333,7 +357,8 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
 
     @Override
     @Transactional(rollbackFor=Exception.class)
-    public CaseInvoiceVO updateIssueInfo(CaseInvoiceRequest.IssueInfo request, RequestContext context) {
+    public CaseInvoiceVO updateIssueInfo(CaseInvoiceRequest.IssueInfo request, MultipartFile invoiceFile,
+            RequestContext context) {
         CaseInvoice initial = requireInvoice(request.id(), context, false);
         CaseRecord row = access.require(initial.getCaseId(), context, true, null);
         if (!reviewers.isFinanceManager(context)) throw new IllegalArgumentException("仅当前租户财务主管可维护发票开票信息");
@@ -352,10 +377,9 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         String ticketType = normalizeTicketType(request.ticketType());
         requireUniqueInvoiceNumber(invoice, context, invoiceNumber);
 
+        FileUploadVO uploaded = invoiceFile == null ? null : uploadInvoiceFile(row, invoice, invoiceFile, context);
         LocalDateTime updatedAt = LocalDateTime.now();
-        int updated;
-        try {
-            updated = invoices.update(null, new LambdaUpdateWrapper<CaseInvoice>()
+        var update = new LambdaUpdateWrapper<CaseInvoice>()
                 .eq(CaseInvoice::getId, invoice.getId())
                 .eq(CaseInvoice::getTenantId, context.getTenantId())
                 .eq(CaseInvoice::getCaseId, row.getId())
@@ -368,12 +392,23 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
                 .set(CaseInvoice::getInvoiceStatus, CaseApplicationRules.INVOICE_ISSUED)
                 .set(CaseInvoice::getRevision, request.revision() + 1)
                 .set(CaseInvoice::getUpdateBy, context.getUsername())
-                .set(CaseInvoice::getUpdateTime, updatedAt));
+                .set(CaseInvoice::getUpdateTime, updatedAt);
+        if (uploaded != null) update.set(CaseInvoice::getFileRelationId, uploaded.getRelationId());
+        int updated;
+        try {
+            updated = invoices.update(null, update);
         } catch (DuplicateKeyException duplicate) {
             throw new IllegalArgumentException("该发票号码已被使用", duplicate);
         }
         if (updated != 1) throw new IllegalArgumentException("发票申请已更新，请刷新后重试");
 
+        if (uploaded != null) {
+            String previousRelationId = invoice.getFileRelationId();
+            if (StringUtils.hasText(previousRelationId) && invoiceFileMap(row.getId()).containsKey(previousRelationId)) {
+                files.unbindFile(context.getUsername(), previousRelationId);
+            }
+            invoice.setFileRelationId(uploaded.getRelationId());
+        }
         invoice.setInvoiceNumber(invoiceNumber);
         invoice.setTicketType(ticketType);
         invoice.setIssuedAt(request.issuedAt());
@@ -447,6 +482,9 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         action.setRemark(comment);
         EntityFillUtils.fillAuditFields(action, context, true);
         actions.insert(action);
+        if (!rejected && allAllocationsAgreed(invoice)) {
+            notifications.send(row, CaseApplicationRules.INVOICE_BIZ_TYPE, invoice.getId(), "发票申请审核", context);
+        }
         updateCaseRevision(row, context);
         return detailVO(invoice, row, context);
     }
@@ -459,17 +497,93 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         return addressBook.saveForCurrentUser(request, context);
     }
 
+    /** 发票审核与开票信息维护共用文件校验、案件附件存储及编号。 */
+    private FileUploadVO uploadInvoiceFile(CaseRecord row, CaseInvoice invoice, MultipartFile file,
+            RequestContext context) {
+        if (file == null) {
+            throw new IllegalArgumentException("审核通过时须上传不超过20MB的发票文件");
+        }
+        if (file.isEmpty() || file.getSize() > MAX_INVOICE_FILE_SIZE) {
+            throw new IllegalArgumentException("发票文件不能为空且不能超过20MB");
+        }
+        String filename = file.getOriginalFilename();
+        int extensionStart = filename == null ? -1 : filename.lastIndexOf('.');
+        String extension = extensionStart < 0 ? "" : filename.substring(extensionStart + 1).toLowerCase();
+        if (!INVOICE_FILE_EXTENSIONS.contains(extension)) {
+            throw new IllegalArgumentException("发票文件仅支持PDF、PNG或JPG格式");
+        }
+        FileUploadReq request = new FileUploadReq();
+        request.setBizType(CaseRules.BIZ_TYPE);
+        request.setBizId(row.getId());
+        request.setBizPurpose(CaseRules.INVOICE_FILE_PURPOSE);
+        request.setDescription("发票申请" + invoice.getId());
+        String fileNo = numbers.allocateFileNumber(row, CaseRules.INVOICE_FILE_PURPOSE);
+        FileUploadVO uploaded = files.uploadFile(context.getUsername(), file, request);
+        numbers.assignFileNumber(row, uploaded, fileNo);
+        if (!StringUtils.hasText(uploaded.getRelationId())) {
+            throw new IllegalStateException("发票文件关联创建失败");
+        }
+        return uploaded;
+    }
+
+    /** 文件访问元数据只包含当前案件有效的发票用途关联。 */
+    private Map<String, FileUploadVO> invoiceFileMap(String caseId) {
+        List<FileUploadVO> caseFiles = files.listFilesByBiz(CaseRules.BIZ_TYPE, caseId);
+        if (caseFiles == null || caseFiles.isEmpty()) return Map.of();
+        Map<String, FileUploadVO> result = new HashMap<>();
+        for (FileUploadVO file : caseFiles) {
+            if (CaseRules.INVOICE_FILE_PURPOSE.equals(file.getBizPurpose())
+                    && StringUtils.hasText(file.getRelationId())) {
+                result.put(file.getRelationId(), file);
+            }
+        }
+        return result;
+    }
+
+    /** 本案主办律师和当前租户财务主管可读取电子发票附件。 */
+    private boolean canViewInvoiceFile(CaseRecord row, RequestContext context) {
+        if (reviewers.isFinanceManager(context)) return true;
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM case_user_relation
+                WHERE tenant_id=? AND case_id=? AND user_id=? AND relation_type='lead_lawyer' AND delete_flag=0
+                """, Integer.class, context.getTenantId(), row.getId(), context.getUserId());
+        return count != null && count > 0;
+    }
+
+    /** 只有所有分配快照都明确同意后，财务申请才进入可审核状态。 */
+    private boolean allAllocationsAgreed(CaseInvoice invoice) {
+        List<CaseInvoiceAllocation> allocations = allocationMapper.selectList(new LambdaQueryWrapper<CaseInvoiceAllocation>()
+                .eq(CaseInvoiceAllocation::getTenantId, invoice.getTenantId())
+                .eq(CaseInvoiceAllocation::getCaseId, invoice.getCaseId())
+                .eq(CaseInvoiceAllocation::getInvoiceId, invoice.getId())
+                .eq(CaseInvoiceAllocation::getDeleteFlag, 0));
+        return allocations != null && !allocations.isEmpty()
+                && allocations.stream().allMatch(allocation -> "agreed".equals(allocation.getConsentStatus()));
+    }
+
+    /** 无发票文件权限的案件成员查看票面及本人分配时，无需加载案件附件。 */
+    private Map<String, FileUploadVO> visibleInvoiceFiles(CaseRecord row, RequestContext context) {
+        return canViewInvoiceFile(row, context) ? invoiceFileMap(row.getId()) : Map.of();
+    }
+
+    private void setInvoiceFileDetails(CaseInvoiceVO result, CaseInvoice invoice,
+            Map<String, FileUploadVO> invoiceFiles) {
+        FileUploadVO file = StringUtils.hasText(invoice.getFileRelationId())
+                ? invoiceFiles.get(invoice.getFileRelationId()) : null;
+        result.setFileRelationId(file == null ? null : invoice.getFileRelationId());
+        result.setInvoiceFileName(file == null ? null : file.getFileName());
+        result.setInvoiceFileNo(file == null ? null : file.getFileNo());
+        result.setCanDownload(file != null && (CaseApplicationRules.APPROVED.equals(invoice.getInvoiceStatus())
+                || CaseApplicationRules.INVOICE_ISSUED.equals(invoice.getInvoiceStatus())));
+    }
+
     /** 申请入口同时验证权限和可申请状态，避免前端按钮状态成为权限边界。 */
     private void requireCanApply(CaseRecord row, RequestContext context) {
         if (!APPLY_STATUSES.contains(row.getCaseStatus())) throw new IllegalArgumentException("案件当前不能申请发票");
         boolean canEdit = users.getUserPermissionsInCurrentTenant(context.getUserId()).stream()
                 .anyMatch(permission -> CaseRules.EDIT.equals(permission.getPerms()));
         if (!canEdit) throw new IllegalArgumentException("缺少案件编辑权限");
-        try {
-            access.requireHandler(row, context);
-        } catch (RuntimeException denied) {
-            access.requireAdministrator(context);
-        }
+        access.requireHandler(row, context);
     }
 
     /** 收款/取件条件由服务端再次校验，并丢弃不适用状态的字段。 */
@@ -620,6 +734,7 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         if (invoiceIds.isEmpty()) return Map.of();
         var query = new LambdaQueryWrapper<CaseInvoiceAllocation>()
                 .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
+                .eq(CaseInvoiceAllocation::getCaseId, caseId)
                 .in(CaseInvoiceAllocation::getInvoiceId, invoiceIds)
                 .eq(CaseInvoiceAllocation::getDeleteFlag, 0)
                 .orderByAsc(CaseInvoiceAllocation::getCreateTime)
@@ -729,7 +844,7 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         return result;
     }
 
-    /** 律助、协办律师仅能看本人分配，财务主管、租户管理员及主办律师保留完整分配视图。 */
+    /** 律助、协办律师和业务员仅能看本人分配，财务主管、租户管理员及主办律师保留完整分配视图。 */
     private boolean isLimitedAllocationViewer(String caseId, RequestContext context) {
         if (reviewers.isFinanceManager(context) || users.isCurrentTenantAdministrator(context.getUserId())) return false;
         Integer leadCount = jdbc.queryForObject("""
@@ -739,7 +854,8 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         if (leadCount != null && leadCount > 0) return false;
         Integer limitedCount = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM case_user_relation
-                WHERE tenant_id=? AND case_id=? AND user_id=? AND relation_type IN ('co_lawyer','legal_assistant')
+                WHERE tenant_id=? AND case_id=? AND user_id=?
+                  AND relation_type IN ('co_lawyer','legal_assistant','business_manager')
                   AND delete_flag=0
                 """, Integer.class, context.getTenantId(), caseId, context.getUserId());
         return limitedCount != null && limitedCount > 0;
@@ -774,12 +890,18 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         result.setReceivedAmount(receivedAmounts(List.of(invoice.getId()), invoice.getCaseId(), context)
                 .getOrDefault(invoice.getId(), BigDecimal.ZERO.setScale(2)));
         if (context.getUserId().equals(invoice.getApplicantUserId()) || finance) result.setIdentityNumber(invoice.getIdentityNumber());
-        result.setCanReview(CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())
-                && !CaseRules.CANCELED.equals(row.getCaseStatus())
-                && !CaseRules.isReadOnlyCaseStatus(row.getCaseStatus()) && finance);
+        result.setCanReview(canReview(invoice, row, finance));
         result.setCanEditIssueInfo(canEditIssueInfo(invoice, finance)
                 && !CaseRules.CANCELED.equals(row.getCaseStatus()));
+        setInvoiceFileDetails(result, invoice, visibleInvoiceFiles(row, context));
         return result;
+    }
+
+    /** 仅财务审核视图需要查询全体分配人的确认状态。 */
+    private boolean canReview(CaseInvoice invoice, CaseRecord row, boolean finance) {
+        return finance && CaseApplicationRules.PENDING.equals(invoice.getInvoiceStatus())
+                && !CaseRules.CANCELED.equals(row.getCaseStatus())
+                && !CaseRules.isReadOnlyCaseStatus(row.getCaseStatus()) && allAllocationsAgreed(invoice);
     }
 
     /** 只向当前租户财务主管开放审核通过或已开票记录的开票信息维护能力。 */
@@ -888,7 +1010,7 @@ public class CaseInvoiceServiceImpl implements ICaseInvoiceService {
         result.setAppliedAt(invoice.getAppliedAt());
         result.setIssuedAt(invoice.getIssuedAt()); result.setVoidedAt(invoice.getVoidedAt());
         result.setApplicantUserId(invoice.getApplicantUserId()); result.setApplicantName(invoice.getApplicantName());
-        result.setFileRelationId(invoice.getFileRelationId()); result.setRemark(invoice.getRemark());
+        result.setRemark(invoice.getRemark());
         result.setCreateBy(invoice.getCreateBy()); result.setCreateTime(invoice.getCreateTime());
         result.setUpdateBy(invoice.getUpdateBy()); result.setUpdateTime(invoice.getUpdateTime());
         return result;

@@ -15,6 +15,9 @@ public interface ICaseFinanceService {
     /** 当前租户财务主管更正尚未通过审核或已退回的退费、退票、退票退费申请。 */
     CaseFinanceDetailVO updateTransaction(CaseFinanceRequest.UpdateTransaction request,RequestContext context);
 
+    /** 当前租户财务主管删除本案收支明细，并保留删除审计。 */
+    CaseFinanceDetailVO deleteTransaction(CaseFinanceRequest.DeleteTransaction request,RequestContext context);
+
     /** 当前租户财务主管审核待办，审核拒绝时必须填写原因。 */
     CaseFinanceDetailVO reviewTransaction(CaseFinanceRequest.ReviewTransaction request,RequestContext context);
 

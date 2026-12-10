@@ -432,12 +432,12 @@ CREATE TABLE IF NOT EXISTS case_finance_transaction
     invoice_id varchar(64) DEFAULT NULL COMMENT '关联发票ID',
     allocation_id varchar(64) DEFAULT NULL COMMENT '关联发票分配ID（预留款支付）',
     transaction_type varchar(32) NOT NULL COMMENT '类型：receipt-收费，refund-退费，invoice_void-退票，invoice_refund-退票退费，expense-费用支出，reserve_payment-预留款支付',
-    transaction_status varchar(24) NOT NULL COMMENT '兼容状态快照；新流程以审批状态和结算状态为准',
-    approval_status varchar(24) NOT NULL DEFAULT 'pending' COMMENT '审批状态：pending-待审核，approved-通过，rejected-拒绝',
-    settlement_status varchar(24) NOT NULL DEFAULT 'pending' COMMENT '结算状态：pending-待办理，completed-已完成，canceled-已取消',
-    reviewer_user_id varchar(64) DEFAULT NULL COMMENT '财务主管审核人用户ID',
-    reviewer_name varchar(100) DEFAULT NULL COMMENT '财务主管审核人姓名快照',
-    reviewed_at datetime DEFAULT NULL COMMENT '财务主管审核时间',
+    transaction_status varchar(24) NOT NULL COMMENT '流水状态快照：confirmed-财务已保存生效，pending/rejected 兼容历史审核记录',
+    approval_status varchar(24) NOT NULL DEFAULT 'pending' COMMENT '历史审批状态兼容字段；新建收支明细保存为 approved',
+    settlement_status varchar(24) NOT NULL DEFAULT 'pending' COMMENT '结算状态：新保存的收费、退款、退票及退票退费为 completed；pending/canceled 兼容历史记录',
+    reviewer_user_id varchar(64) DEFAULT NULL COMMENT '历史财务审核人用户ID，新保存记录为空',
+    reviewer_name varchar(100) DEFAULT NULL COMMENT '历史财务审核人姓名快照，新保存记录为空',
+    reviewed_at datetime DEFAULT NULL COMMENT '历史财务审核时间，新保存记录为空',
     approval_reference varchar(100) DEFAULT NULL COMMENT '审批关联编号',
     refund_reason varchar(1000) DEFAULT NULL COMMENT '退款或退票原因',
     void_amount decimal(15,2) DEFAULT NULL COMMENT '发票作废金额（元）',
@@ -516,7 +516,7 @@ SET @case_finance_approval_status_exists = (
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'case_finance_transaction' AND COLUMN_NAME = 'approval_status'
 );
 SET @case_finance_approval_status_sql = IF(@case_finance_approval_status_exists = 0,
-    'ALTER TABLE case_finance_transaction ADD COLUMN approval_status varchar(24) NOT NULL DEFAULT ''pending'' COMMENT ''审批状态：pending-待审核，approved-通过，rejected-拒绝'' AFTER transaction_status',
+    'ALTER TABLE case_finance_transaction ADD COLUMN approval_status varchar(24) NOT NULL DEFAULT ''pending'' COMMENT ''历史审批状态：pending-待审核，approved-通过，rejected-拒绝；新收支明细保存为approved'' AFTER transaction_status',
     'SELECT 1');
 PREPARE case_finance_approval_status_stmt FROM @case_finance_approval_status_sql;
 EXECUTE case_finance_approval_status_stmt;
@@ -527,7 +527,7 @@ SET @case_finance_settlement_status_exists = (
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'case_finance_transaction' AND COLUMN_NAME = 'settlement_status'
 );
 SET @case_finance_settlement_status_sql = IF(@case_finance_settlement_status_exists = 0,
-    'ALTER TABLE case_finance_transaction ADD COLUMN settlement_status varchar(24) NOT NULL DEFAULT ''pending'' COMMENT ''结算状态：pending-待办理，completed-已完成，canceled-已取消'' AFTER approval_status',
+    'ALTER TABLE case_finance_transaction ADD COLUMN settlement_status varchar(24) NOT NULL DEFAULT ''pending'' COMMENT ''结算状态：新收支明细保存为completed；历史记录pending-待办理，completed-已完成，canceled-已取消'' AFTER approval_status',
     'SELECT 1');
 PREPARE case_finance_settlement_status_stmt FROM @case_finance_settlement_status_sql;
 EXECUTE case_finance_settlement_status_stmt;

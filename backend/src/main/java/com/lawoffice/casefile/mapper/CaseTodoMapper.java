@@ -87,7 +87,16 @@ public interface CaseTodoMapper {
                 AND a.case_id IN (SELECT id FROM case_record ${ew.customSqlSegment})
               <choose>
                 <when test="done">AND a.invoice_status IN ('approved','issued','rejected') AND a.reviewer_user_id=#{userId}</when>
-                <otherwise>AND a.invoice_status='pending' AND c.case_status &lt;&gt; 'canceled'</otherwise>
+                <otherwise>
+                  AND a.invoice_status='pending' AND c.case_status &lt;&gt; 'canceled'
+                  AND EXISTS (SELECT 1 FROM case_invoice_allocation allocation
+                    WHERE allocation.tenant_id=a.tenant_id AND allocation.case_id=a.case_id
+                      AND allocation.invoice_id=a.id AND allocation.delete_flag=0)
+                  AND NOT EXISTS (SELECT 1 FROM case_invoice_allocation allocation
+                    WHERE allocation.tenant_id=a.tenant_id AND allocation.case_id=a.case_id
+                      AND allocation.invoice_id=a.id AND allocation.delete_flag=0
+                      AND allocation.consent_status&lt;&gt;'agreed')
+                </otherwise>
               </choose>
             </if>
             <if test="(risk or finance) and allocation">UNION ALL</if>

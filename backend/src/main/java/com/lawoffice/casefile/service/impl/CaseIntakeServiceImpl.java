@@ -21,6 +21,7 @@ import com.lawoffice.casefile.req.CaseIntakeRequest;
 import com.lawoffice.casefile.service.ICaseAccessService;
 import com.lawoffice.casefile.service.ICaseIntakeService;
 import com.lawoffice.casefile.service.ICaseRelations;
+import com.lawoffice.casefile.service.ICaseReviewAccessService;
 import com.lawoffice.casefile.vo.CaseIntakeDetailVO;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.util.EntityFillUtils;
@@ -48,6 +49,7 @@ public class CaseIntakeServiceImpl implements ICaseIntakeService {
     private final CaseChangeRecordMapper changes;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final ICaseReviewAccessService operators;
 
     @Override
     @Transactional(readOnly=true)
@@ -279,7 +281,7 @@ public class CaseIntakeServiceImpl implements ICaseIntakeService {
     private void recordSave(CaseRecord before,CaseRecord after,RequestContext context) {
         var record=new CaseChangeRecord();record.setId(IdWorker.getIdStr());record.setTenantId(after.getTenantId());
         record.setCaseId(after.getId());record.setOperationType("intake_save");
-        record.setOperatorUserId(context.getUserId());record.setOperatorName(context.getUsername());
+        record.setOperatorUserId(context.getUserId());record.setOperatorName(operators.operatorName(context));
         record.setOperateTime(LocalDateTime.now());
         record.setBeforeSnapshotJson(writeJson(Map.of("caseStatus",before.getCaseStatus(),"revision",before.getRevision())));
         record.setAfterSnapshotJson(writeJson(Map.of("caseStatus",after.getCaseStatus(),"currentStage",after.getCurrentStage(),

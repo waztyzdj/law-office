@@ -9,22 +9,62 @@ import com.lawoffice.casefile.vo.CaseInvoiceOptionsVO;
 import com.lawoffice.casefile.vo.CaseInvoiceVO;
 import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
 import com.lawoffice.framework.result.BaseResult;
+import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.framework.util.RequestContextUtils;
 import com.lawoffice.system.annotation.RequiresPermission;
+import com.lawoffice.system.service.ISysFilesService;
+import com.lawoffice.system.vo.FileUploadVO;
+import com.lawoffice.util.HttpDownloadUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.WebDataBinder;
+import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.beans.PropertyEditorSupport;
 
 @RestController
 @RequestMapping("/case/finance/invoice")
 @Tag(name="案件发票")
 @RequiredArgsConstructor
+@Slf4j
 public class CaseInvoiceController {
+    private static final DateTimeFormatter SPACE_SEPARATED_DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
     private final ICaseInvoiceService invoices;
+    private final ISysFilesService files;
+
+    @InitBinder
+    public void initBinder(WebDataBinder binder) {
+        binder.registerCustomEditor(LocalDateTime.class, new PropertyEditorSupport() {
+            @Override
+            public void setAsText(String text) {
+                if (text == null || text.isBlank()) {
+                    setValue(null);
+                    return;
+                }
+
+                String value = text.trim();
+                try {
+                    setValue(LocalDateTime.parse(value));
+                } catch (DateTimeParseException exception) {
+                    setValue(LocalDateTime.parse(value, SPACE_SEPARATED_DATE_TIME));
+                }
+            }
+        });
+    }
 
     @PostMapping("/options")
     @RequiresPermission(CaseRules.EDIT)
@@ -54,18 +94,48 @@ public class CaseInvoiceController {
         return BaseResult.success(invoices.detail(input.id(),RequestContextUtils.buildContext(request)));
     }
 
-    @PostMapping("/review")
+    @PostMapping(path="/review", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="财务主管审核发票申请并登记开票信息")
-    public BaseResult<CaseInvoiceVO> review(@Valid @RequestBody CaseInvoiceRequest.Review input,HttpServletRequest request) {
-        return BaseResult.success(invoices.review(input,RequestContextUtils.buildContext(request)));
+    @Operation(summary="财务主管审核发票申请并登记开票信息及发票文件")
+    public BaseResult<CaseInvoiceVO> review(@Valid @ModelAttribute CaseInvoiceRequest.Review input,
+            @RequestPart(value="file",required=false) MultipartFile file,HttpServletRequest request) {
+        return BaseResult.success(invoices.review(input,file,RequestContextUtils.buildContext(request)));
+    }
+
+    @GetMapping("/download/{id}")
+    @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
+    @Operation(summary="主办律师或财务主管下载审核通过的电子发票")
+    public void download(@PathVariable String id,HttpServletRequest request,HttpServletResponse response) throws IOException {
+        RequestContext context=RequestContextUtils.buildContext(request);
+        FileUploadVO file=invoices.requireDownload(id,context);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setContentType(file.getFileType()!=null && file.getFileType().contains("/")
+                ? file.getFileType() : MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        response.setHeader("Content-Disposition",HttpDownloadUtils.buildContentDisposition(
+                HttpDownloadUtils.resolveDownloadFileName(file.getFileName())));
+        response.setHeader("Access-Control-Expose-Headers","Content-Disposition");
+        try (InputStream input=files.downloadFileContent(file.getFileId(),context)) {
+            input.transferTo(response.getOutputStream());
+            response.flushBuffer();
+        } catch (IOException exception) {
+            log.error("案件电子发票写出失败，invoiceId={}",id,exception);
+            throw exception;
+        }
     }
 
     @PostMapping("/issue")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
     @Operation(summary="财务主管登记或更新发票开票信息")
     public BaseResult<CaseInvoiceVO> updateIssueInfo(@Valid @RequestBody CaseInvoiceRequest.IssueInfo input,HttpServletRequest request) {
-        return BaseResult.success(invoices.updateIssueInfo(input,RequestContextUtils.buildContext(request)));
+        return BaseResult.success(invoices.updateIssueInfo(input,null,RequestContextUtils.buildContext(request)));
+    }
+
+    @PostMapping(path="/issue", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
+    @Operation(summary="财务主管维护开票信息并可重新上传电子发票")
+    public BaseResult<CaseInvoiceVO> updateIssueInfoWithFile(@Valid @ModelAttribute CaseInvoiceRequest.IssueInfo input,
+            @RequestPart(value="file",required=false) MultipartFile file,HttpServletRequest request) {
+        return BaseResult.success(invoices.updateIssueInfo(input,file,RequestContextUtils.buildContext(request)));
     }
 
     @PostMapping("/allocation/confirm")

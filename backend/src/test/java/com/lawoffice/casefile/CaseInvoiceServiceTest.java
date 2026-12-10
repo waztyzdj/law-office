@@ -15,16 +15,24 @@ import com.lawoffice.casefile.mapper.CaseInvoiceAllocationMapper;
 import com.lawoffice.casefile.mapper.CaseInvoiceMapper;
 import com.lawoffice.casefile.mapper.CaseRecordMapper;
 import com.lawoffice.casefile.req.CaseInvoiceRequest;
+import com.lawoffice.casefile.vo.CaseInvoiceVO;
 import com.lawoffice.casefile.service.ICaseAccessService;
 import com.lawoffice.casefile.service.ICaseApplicationNotificationService;
 import com.lawoffice.casefile.service.ICaseReviewAccessService;
+import com.lawoffice.casefile.service.ICaseNumberService;
 import com.lawoffice.casefile.service.ICaseUserAddressService;
 import com.lawoffice.casefile.service.impl.CaseInvoiceServiceImpl;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.system.entity.Permission;
 import com.lawoffice.system.service.IUserService;
+import com.lawoffice.system.service.ISysFilesService;
+import com.lawoffice.system.vo.FileUploadVO;
+import org.springframework.mock.web.MockMultipartFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.mockito.ArgumentCaptor;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
@@ -50,8 +58,11 @@ class CaseInvoiceServiceTest {
     private final CaseBusinessActionMapper actions = mock(CaseBusinessActionMapper.class);
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final ICaseApplicationNotificationService notifications = mock(ICaseApplicationNotificationService.class);
+    private final ISysFilesService files = mock(ISysFilesService.class);
+    private final ICaseNumberService numbers = mock(ICaseNumberService.class);
     private final CaseInvoiceServiceImpl service = new CaseInvoiceServiceImpl(
-            access, reviewers, users, addressBook, invoices, contracts, allocationMapper, records, actions, jdbc, notifications);
+            access, reviewers, users, addressBook, invoices, contracts, allocationMapper, records, actions, jdbc,
+            notifications, files, numbers);
     private final RequestContext context = RequestContext.builder()
             .tenantId("tenant-a").userId("lawyer-a").username("lawyer-a").build();
 
@@ -63,6 +74,39 @@ class CaseInvoiceServiceTest {
         TableInfoHelper.initTableInfo(assistant,CaseInvoiceAllocation.class);
         TableInfoHelper.initTableInfo(assistant,CaseContract.class);
         TableInfoHelper.initTableInfo(assistant,CaseRecord.class);
+    }
+
+    @BeforeEach
+    void prepareInvoiceReview() {
+        when(allocationMapper.selectList(any())).thenReturn(List.of(agreedAllocation()));
+        when(numbers.allocateFileNumber(any(), anyString())).thenReturn("FJN26012001");
+        var uploaded = new FileUploadVO();
+        uploaded.setFileId("invoice-file");
+        uploaded.setRelationId("invoice-file-relation");
+        uploaded.setFileName("invoice.pdf");
+        uploaded.setFileType("application/pdf");
+        when(files.uploadFile(anyString(), any(), any())).thenReturn(uploaded);
+    }
+
+    private CaseInvoiceVO review(CaseInvoiceRequest.Review request) {
+        MockMultipartFile file = "approve".equals(request.result())
+                ? new MockMultipartFile("file", "invoice.pdf", "application/pdf", new byte[]{1}) : null;
+        return service.review(request, file, context);
+    }
+
+    private CaseInvoiceVO review(CaseInvoiceRequest.Review request, RequestContext ignored) {
+        return review(request);
+    }
+
+    private CaseInvoiceAllocation agreedAllocation() {
+        var allocation = new CaseInvoiceAllocation();
+        allocation.setId("allocation-a");
+        allocation.setTenantId("tenant-a");
+        allocation.setCaseId("case-a");
+        allocation.setInvoiceId("invoice-a");
+        allocation.setSubjectId("lawyer-a");
+        allocation.setConsentStatus("agreed");
+        return allocation;
     }
 
     @Test
@@ -160,7 +204,7 @@ class CaseInvoiceServiceTest {
         when(invoices.selectOne(any())).thenReturn(invoice());
         when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
 
-        assertThrows(IllegalArgumentException.class,() -> service.review(new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null),context));
+        assertThrows(IllegalArgumentException.class,() -> review(new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null),context));
 
         verify(invoices,never()).update(isNull(),any());
         verifyNoInteractions(notifications,records,actions);
@@ -185,8 +229,8 @@ class CaseInvoiceServiceTest {
         when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
         when(reviewers.isFinanceManager(context)).thenReturn(true);
 
-        assertThrows(IllegalArgumentException.class,() -> service.review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","  "),context));
-        assertThrows(IllegalArgumentException.class,() -> service.review(new CaseInvoiceRequest.Review("invoice-a",1L,"approve",null),context));
+        assertThrows(IllegalArgumentException.class,() -> review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","  "),context));
+        assertThrows(IllegalArgumentException.class,() -> review(new CaseInvoiceRequest.Review("invoice-a",1L,"approve",null),context));
 
         verify(invoices,never()).update(isNull(),any());
         verifyNoInteractions(notifications,records,actions);
@@ -198,16 +242,32 @@ class CaseInvoiceServiceTest {
         when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
         when(reviewers.isFinanceManager(context)).thenReturn(true);
 
-        var missingNumber = assertThrows(IllegalArgumentException.class, () -> service.review(
+        var missingNumber = assertThrows(IllegalArgumentException.class, () -> review(
                 new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null,null,"company",LocalDateTime.now()),context));
-        var invalidTicketType = assertThrows(IllegalArgumentException.class, () -> service.review(
+        var invalidTicketType = assertThrows(IllegalArgumentException.class, () -> review(
                 new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null,"INV-001","invalid",LocalDateTime.now()),context));
-        var missingIssueTime = assertThrows(IllegalArgumentException.class, () -> service.review(
+        var missingIssueTime = assertThrows(IllegalArgumentException.class, () -> review(
                 new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null,"INV-001","company",null),context));
 
         assertEquals("请填写发票号码", missingNumber.getMessage());
         assertEquals("请选择有效的票据类型", invalidTicketType.getMessage());
         assertEquals("请填写开票时间", missingIssueTime.getMessage());
+        verify(invoices,never()).update(isNull(),any());
+        verifyNoInteractions(notifications,records,actions);
+    }
+
+    @Test
+    void shouldRequireInvoiceFileBeforeApproving() {
+        when(invoices.selectOne(any())).thenReturn(invoice());
+        when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(invoices.selectCount(any())).thenReturn(0L);
+
+        var error = assertThrows(IllegalArgumentException.class, () -> service.review(
+                new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null,"INV-001","company",LocalDateTime.now()),
+                null, context));
+
+        assertEquals("审核通过时须上传不超过20MB的发票文件",error.getMessage());
         verify(invoices,never()).update(isNull(),any());
         verifyNoInteractions(notifications,records,actions);
     }
@@ -222,7 +282,7 @@ class CaseInvoiceServiceTest {
         when(invoices.update(isNull(),any())).thenReturn(1);
         when(records.update(isNull(),any())).thenReturn(1);
 
-        var result = service.review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","退回修改"),context);
+        var result = review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","退回修改"),context);
 
         assertEquals(CaseApplicationRules.REJECTED,result.getInvoiceStatus());
         assertNull(result.getInvoiceNumber());
@@ -238,7 +298,7 @@ class CaseInvoiceServiceTest {
         when(reviewers.isFinanceManager(context)).thenReturn(true);
         when(invoices.selectCount(any())).thenReturn(1L);
 
-        var error = assertThrows(IllegalArgumentException.class, () -> service.review(
+        var error = assertThrows(IllegalArgumentException.class, () -> review(
                 new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null,"INV-DUPLICATE","personal",LocalDateTime.now()),context));
 
         assertEquals("该发票号码已被使用", error.getMessage());
@@ -254,7 +314,7 @@ class CaseInvoiceServiceTest {
         when(invoices.selectCount(any())).thenReturn(0L);
         when(invoices.update(isNull(),any())).thenThrow(new org.springframework.dao.DuplicateKeyException("unique invoice number"));
 
-        var error = assertThrows(IllegalArgumentException.class, () -> service.review(
+        var error = assertThrows(IllegalArgumentException.class, () -> review(
                 new CaseInvoiceRequest.Review("invoice-a",0L,"approve",null,"INV-RACE","company",LocalDateTime.now()),context));
 
         assertEquals("该发票号码已被使用", error.getMessage());
@@ -272,7 +332,7 @@ class CaseInvoiceServiceTest {
         when(records.update(isNull(),any())).thenReturn(1);
 
         LocalDateTime issuedAt = LocalDateTime.of(2026, 12, 6, 10, 30);
-        var result=service.review(new CaseInvoiceRequest.Review(
+        var result=review(new CaseInvoiceRequest.Review(
                 "invoice-a",0L,"approve","  同意  "," INV-2026-001 ","company",issuedAt),context);
 
         assertEquals(CaseApplicationRules.INVOICE_ISSUED,result.getInvoiceStatus());
@@ -282,7 +342,7 @@ class CaseInvoiceServiceTest {
         assertEquals(1L,result.getRevision());
         assertEquals("同意",result.getReviewComment());
         assertFalse(result.getCanReview());
-        assertThrows(IllegalArgumentException.class,() -> service.review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","重复审核"),context));
+        assertThrows(IllegalArgumentException.class,() -> review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","重复审核"),context));
         verify(invoices,times(1)).update(isNull(),any());
         verify(notifications,times(1)).complete("case_invoice_application","invoice-a",context);
         verify(actions,times(1)).insert(any(com.lawoffice.casefile.entity.CaseBusinessAction.class));
@@ -303,7 +363,7 @@ class CaseInvoiceServiceTest {
 
         var firstIssueAt = LocalDateTime.of(2026, 12, 5, 10, 30);
         var issued = service.updateIssueInfo(new CaseInvoiceRequest.IssueInfo(
-                "invoice-a", 2L, " INV-2026-001 ", "company", firstIssueAt), context);
+                "invoice-a", 2L, " INV-2026-001 ", "company", firstIssueAt), null, context);
 
         assertEquals("INV-2026-001", issued.getInvoiceNumber());
         assertEquals("company", issued.getTicketType());
@@ -314,7 +374,7 @@ class CaseInvoiceServiceTest {
 
         var correctionTime = LocalDateTime.of(2026, 12, 6, 12, 35);
         var corrected = service.updateIssueInfo(new CaseInvoiceRequest.IssueInfo(
-                "invoice-a", 3L, "INV-2026-002", "personal", correctionTime), context);
+                "invoice-a", 3L, "INV-2026-002", "personal", correctionTime), null, context);
 
         assertEquals("INV-2026-002", corrected.getInvoiceNumber());
         assertEquals("personal", corrected.getTicketType());
@@ -328,18 +388,73 @@ class CaseInvoiceServiceTest {
     }
 
     @Test
+    void shouldReplaceTheInvoiceFileAndKeepItOnSubsequentMetadataEdits() {
+        var invoice = invoice();
+        invoice.setInvoiceStatus(CaseApplicationRules.INVOICE_ISSUED);
+        var previous = new FileUploadVO();
+        previous.setRelationId("old-relation");
+        previous.setBizPurpose(CaseRules.INVOICE_FILE_PURPOSE);
+        invoice.setFileRelationId(previous.getRelationId());
+        var replacement = new FileUploadVO();
+        replacement.setRelationId("new-relation");
+        replacement.setFileName("corrected.pdf");
+        replacement.setFileId("corrected-file");
+        replacement.setBizPurpose(CaseRules.INVOICE_FILE_PURPOSE);
+        var file = new MockMultipartFile("file", "corrected.pdf", "application/pdf", new byte[]{1});
+        var row = caseRecord();
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(access.require("case-a", context, true, null)).thenReturn(row);
+        when(access.require("case-a", context, false, null)).thenReturn(row);
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(files.uploadFile(eq(context.getUsername()), same(file), any())).thenReturn(replacement);
+        when(files.listFilesByBiz(CaseRules.BIZ_TYPE, "case-a"))
+                .thenReturn(List.of(previous, replacement), List.of(replacement));
+        when(invoices.update(isNull(), any())).thenReturn(1);
+        when(records.update(isNull(), any())).thenReturn(1);
+        var issuedAt = LocalDateTime.of(2026, 12, 9, 12, 0);
+
+        var update = service.updateIssueInfo(new CaseInvoiceRequest.IssueInfo(
+                "invoice-a", 0L, "INV-001", "company", issuedAt), file, context);
+        assertTrue(update.getCanDownload());
+        assertEquals("corrected.pdf", update.getInvoiceFileName());
+        assertEquals("corrected-file", service.requireDownload("invoice-a", context).getFileId());
+        var metadataUpdate = service.updateIssueInfo(new CaseInvoiceRequest.IssueInfo(
+                "invoice-a", 1L, "INV-002", "personal", issuedAt), null, context);
+        assertEquals("new-relation", metadataUpdate.getFileRelationId());
+        verify(files).unbindFile(context.getUsername(), "old-relation");
+        verify(files, never()).unbindFile(context.getUsername(), "new-relation");
+        verify(files).uploadFile(anyString(), any(), any());
+    }
+
+    @Test
+    void shouldKeepOldFileIfReplacementFails() {
+        var invoice = invoice();
+        invoice.setInvoiceStatus(CaseApplicationRules.INVOICE_ISSUED);
+        invoice.setFileRelationId("old-relation");
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(access.require("case-a", context, true, null)).thenReturn(caseRecord());
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        var request = new CaseInvoiceRequest.IssueInfo("invoice-a", 0L, "INV-001", "company", LocalDateTime.now());
+        var file = new MockMultipartFile("file", "empty.pdf", "application/pdf", new byte[0]);
+        assertThrows(IllegalArgumentException.class, () -> service.updateIssueInfo(request, file, context));
+        assertEquals("old-relation", invoice.getFileRelationId());
+        verifyNoInteractions(files, numbers, records, actions);
+        verify(invoices, never()).update(isNull(), any());
+    }
+
+    @Test
     void shouldRejectIssueInfoUpdatesFromNonFinanceUsersAndPendingApplications() {
         when(invoices.selectOne(any())).thenReturn(invoice());
         when(access.require("case-a", context, true, null)).thenReturn(caseRecord());
 
         assertThrows(IllegalArgumentException.class, () -> service.updateIssueInfo(
                 new CaseInvoiceRequest.IssueInfo("invoice-a", 0L, "INV-001", "company",
-                        LocalDateTime.of(2026, 12, 6, 12, 0)), context));
+                        LocalDateTime.of(2026, 12, 6, 12, 0)), null, context));
 
         when(reviewers.isFinanceManager(context)).thenReturn(true);
         assertThrows(IllegalArgumentException.class, () -> service.updateIssueInfo(
                 new CaseInvoiceRequest.IssueInfo("invoice-a", 0L, "INV-001", "company",
-                        LocalDateTime.of(2026, 12, 6, 12, 0)), context));
+                        LocalDateTime.of(2026, 12, 6, 12, 0)), null, context));
 
         verify(invoices, never()).update(isNull(), any());
         verify(invoices, never()).selectCount(any());
@@ -367,6 +482,54 @@ class CaseInvoiceServiceTest {
         assertFalse(service.detail("invoice-a", context).getCanEditIssueInfo());
     }
 
+    @ParameterizedTest
+    @CsvSource({"co-user, co_lawyer", "assistant-user, legal_assistant", "sales-user, business_manager"})
+    void shouldExposeInvoiceAndOnlyTheCurrentUsersAllocationToCaseCollaborators(String userId, String relationType) {
+        RequestContext viewer = RequestContext.builder()
+                .tenantId("tenant-a").userId(userId).username(userId).build();
+        CaseRecord row = caseRecord();
+        CaseInvoice invoice = invoice();
+        invoice.setInvoiceAmount(new BigDecimal("100.00"));
+        invoice.setFileRelationId("invoice-file-relation");
+        CaseInvoiceAllocation own = agreedAllocation();
+        own.setId("allocation-" + userId);
+        own.setSubjectId(userId);
+        own.setAllocationRatio(new BigDecimal("12.3456"));
+        own.setSubjectType(relationType);
+        CaseInvoiceAllocation other = agreedAllocation();
+
+        when(access.require("case-a", viewer, false, null)).thenReturn(row);
+        when(invoices.selectList(any())).thenReturn(List.of(invoice));
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(reviewers.isFinanceManager(viewer)).thenReturn(false);
+        when(users.isCurrentTenantAdministrator(userId)).thenReturn(false);
+        when(jdbc.queryForObject(argThat(sql -> sql != null && sql.contains("relation_type='lead_lawyer'")), eq(Integer.class),
+                eq("tenant-a"), eq("case-a"), eq(userId))).thenReturn(0);
+        when(jdbc.queryForObject(argThat(sql -> sql != null && sql.contains("'" + relationType + "'")),
+                eq(Integer.class), eq("tenant-a"), eq("case-a"), eq(userId))).thenReturn(1);
+        when(allocationMapper.selectList(any())).thenAnswer(call -> {
+            var query = (com.baomidou.mybatisplus.core.conditions.AbstractWrapper<?, ?, ?>) call.getArgument(0);
+            boolean filtersByViewer = query.getSqlSegment().contains("subject_id")
+                    && query.getParamNameValuePairs().containsValue(userId);
+            return filtersByViewer ? List.of(own) : List.of(own, other);
+        });
+
+        CaseInvoiceVO listed = service.list("case-a", viewer).get(0);
+        CaseInvoiceVO detailed = service.detail("invoice-a", viewer);
+
+        for (CaseInvoiceVO result : List.of(listed, detailed)) {
+            assertEquals("invoice-a", result.getId());
+            assertEquals(new BigDecimal("100.00"), result.getInvoiceAmount());
+            assertEquals(1, result.getAllocations().size());
+            assertEquals(userId, result.getAllocations().get(0).getSubjectId());
+            assertEquals(new BigDecimal("12.3456"), result.getAllocations().get(0).getAllocationRatio());
+            assertFalse(result.getCanReview());
+            assertNull(result.getFileRelationId());
+        }
+        verify(allocationMapper, times(2)).selectList(any());
+        verifyNoInteractions(files);
+    }
+
     @Test
     void shouldStopWhenAConcurrentReviewerWinsTheConditionalUpdate() {
         when(invoices.selectOne(any())).thenReturn(invoice());
@@ -374,7 +537,7 @@ class CaseInvoiceServiceTest {
         when(reviewers.isFinanceManager(context)).thenReturn(true);
         when(invoices.update(isNull(),any())).thenReturn(0);
 
-        assertThrows(IllegalArgumentException.class,() -> service.review(new CaseInvoiceRequest.Review(
+        assertThrows(IllegalArgumentException.class,() -> review(new CaseInvoiceRequest.Review(
                 "invoice-a",0L,"approve",null,"INV-2026-001","personal",LocalDateTime.now()),context));
 
         verifyNoInteractions(notifications,records,actions);
@@ -390,7 +553,7 @@ class CaseInvoiceServiceTest {
         when(allocationMapper.selectList(any())).thenReturn(List.of(allocation));
 
         var error = assertThrows(IllegalArgumentException.class, () ->
-                service.review(new CaseInvoiceRequest.Review(
+                review(new CaseInvoiceRequest.Review(
                         "invoice-a",0L,"approve",null,"INV-2026-001","personal",LocalDateTime.now()),context));
 
         assertEquals("发票分配人员尚未全部确认，不能审核通过", error.getMessage());
@@ -447,7 +610,8 @@ class CaseInvoiceServiceTest {
         assertTrue(saved.getAllValues().stream().allMatch(item -> "pending".equals(item.getConsentStatus())));
         assertEquals(new BigDecimal("3.33"),saved.getAllValues().get(0).getReservePayable());
         assertEquals(new BigDecimal("6.67"),saved.getAllValues().get(1).getReservePayable());
-        verify(notifications).send(eq(row), eq("case_invoice_application"), anyString(), eq("发票申请审核"), eq(context));
+        verify(notifications,never()).send(any(CaseRecord.class), eq("case_invoice_application"),
+                anyString(), anyString(), eq(context));
         ArgumentCaptor<CaseInvoiceAllocation> notified = ArgumentCaptor.forClass(CaseInvoiceAllocation.class);
         verify(notifications,times(2)).sendAllocationConsent(eq(row),anyString(),notified.capture(),eq(context));
         assertEquals(List.of("lawyer-a", "assistant-b"),notified.getAllValues().stream()

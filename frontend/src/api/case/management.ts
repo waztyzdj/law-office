@@ -298,6 +298,7 @@ export interface CaseLifecycleDetail {
   canReviewClosure: boolean;
   canEditRiskOpinion: boolean;
   canEditFinanceOpinion: boolean;
+  canViewOperationLog?: boolean;
   canEditClosureMaterials: boolean;
   lawyerInsight?: string;
 }

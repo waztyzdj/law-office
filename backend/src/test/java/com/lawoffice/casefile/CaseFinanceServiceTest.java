@@ -15,6 +15,8 @@ import com.lawoffice.casefile.mapper.*;
 import com.lawoffice.casefile.req.CaseFinanceRequest;
 import com.lawoffice.casefile.service.*;
 import com.lawoffice.casefile.service.impl.CaseFinanceServiceImpl;
+import com.lawoffice.casefile.vo.CaseInvoiceAllocationVO;
+import com.lawoffice.casefile.vo.CaseInvoiceVO;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.system.entity.Permission;
 import com.lawoffice.system.service.IUserService;
@@ -75,6 +77,7 @@ class CaseFinanceServiceTest {
     @Test
     void shouldRejectReceiptAboveAvailableReceivableIncludingPendingAndConfirmed() {
         when(access.require(CASE_ID, handler, true, null)).thenReturn(caseRecord());
+        when(roles.isFinanceManager(handler)).thenReturn(true);
         Permission edit = new Permission();
         edit.setPerms(CaseRules.EDIT);
         when(users.getUserPermissionsInCurrentTenant(handler.getUserId())).thenReturn(List.of(edit));
@@ -176,11 +179,15 @@ class CaseFinanceServiceTest {
         verify(notifications).complete(refund, finance);
     }
 
-    @Test
-    void shouldPersistRefundTypeAndWaitForActualRefundTime() {
+    @ParameterizedTest
+    @ValueSource(strings = {CaseFinanceRules.REFUND, CaseFinanceRules.INVOICE_REFUND})
+    void shouldSaveRefundDirectlyAndIncludeItInFinancialTotals(String type) {
         CaseRecord row = caseRecord();
         CaseFinanceTransaction completedReceipt = transaction(CaseFinanceRules.RECEIPT, "100.00",
                 CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
+        completedReceipt.setInvoiceId("invoice-a");
+        completedReceipt.setVoidAmount(BigDecimal.ZERO);
+        CaseInvoice invoice = issuedInvoice("invoice-a", "100.00");
         AtomicReference<CaseFinanceTransaction> savedRefund = new AtomicReference<>();
         AtomicInteger transactionReads = new AtomicInteger();
         when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
@@ -188,7 +195,6 @@ class CaseFinanceServiceTest {
         when(transactions.selectOne(any())).thenReturn(null);
         when(transactions.selectList(any())).thenAnswer(invocation -> {
             int read = transactionReads.getAndIncrement();
-            if (read == 0) return List.of(completedReceipt);
             List<CaseFinanceTransaction> result = new java.util.ArrayList<>(List.of(completedReceipt));
             if (savedRefund.get() != null) result.add(savedRefund.get());
             return result;
@@ -197,22 +203,64 @@ class CaseFinanceServiceTest {
             savedRefund.set(invocation.getArgument(0));
             return 1;
         });
+        when(invoices.selectOne(any())).thenReturn(invoice);
         when(summaries.selectOne(any())).thenReturn(summary());
         when(invoices.selectList(any())).thenReturn(List.of());
         when(allocations.selectList(any())).thenReturn(List.of());
         when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
         when(records.update(isNull(), any())).thenReturn(1);
-        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, CaseFinanceRules.REFUND,
+        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, type,
                 new BigDecimal("25.00"), null, "王五", "123456", "开户行", java.time.LocalDateTime.now(),
-                null, null, null, null, null, null, null, "退款原因", "refund-request", null);
+                null, null, "invoice-a", CaseFinanceRules.INVOICE_REFUND.equals(type)
+                ? new BigDecimal("25.00") : null, null, null, null, "退款原因", "refund-request", null);
 
         var result = service.submitTransaction(request, finance);
 
-        assertEquals(CaseFinanceRules.REFUND, savedRefund.get().getTransactionType());
-        assertEquals(CaseFinanceRules.PENDING, savedRefund.get().getApprovalStatus());
-        assertNull(savedRefund.get().getOccurredAt());
-        assertEquals(CaseFinanceRules.REFUND, result.getPendingTransactions().get(0).getTransactionType());
-        verify(notifications).send(row, savedRefund.get(), finance);
+        assertEquals(type, savedRefund.get().getTransactionType());
+        assertEquals(CaseFinanceRules.CONFIRMED, savedRefund.get().getTransactionStatus());
+        assertEquals(CaseFinanceRules.APPROVED, savedRefund.get().getApprovalStatus());
+        assertEquals(CaseFinanceRules.SETTLEMENT_COMPLETED, savedRefund.get().getSettlementStatus());
+        assertNotNull(savedRefund.get().getOccurredAt());
+        assertEquals(finance.getUserId(), savedRefund.get().getConfirmedBy());
+        assertTrue(result.getPendingTransactions().isEmpty());
+        assertTrue(result.getApprovedTransactions().isEmpty());
+        assertTrue(result.getTransactions().stream().anyMatch(item -> type.equals(item.getTransactionType())));
+        assertEquals(new BigDecimal("25.00"), result.getSummary().getCumulativeRefunded());
+        verify(notifications, never()).send(any(), any(), any());
+    }
+
+    @Test
+    void shouldSaveReceiptDirectlyAndUpdateReceivedTotal() {
+        CaseRecord row = caseRecord();
+        AtomicReference<CaseFinanceTransaction> savedReceipt = new AtomicReference<>();
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(null);
+        when(transactions.selectList(any())).thenAnswer(invocation -> savedReceipt.get() == null
+                ? List.of() : List.of(savedReceipt.get()));
+        when(transactions.insert(any())).thenAnswer(invocation -> {
+            savedReceipt.set(invocation.getArgument(0));
+            return 1;
+        });
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(invoices.selectList(any())).thenReturn(List.of());
+        when(allocations.selectList(any())).thenReturn(List.of());
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+        when(records.update(isNull(), any())).thenReturn(1);
+        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, CaseFinanceRules.RECEIPT,
+                new BigDecimal("50.00"), CaseFinanceRules.LAWYER_FEE, "付款方", null, null,
+                null, null, null, null, null, null, null, null, null, "receipt-request", null);
+
+        var result = service.submitTransaction(request, finance);
+
+        assertEquals(CaseFinanceRules.CONFIRMED, savedReceipt.get().getTransactionStatus());
+        assertEquals(CaseFinanceRules.APPROVED, savedReceipt.get().getApprovalStatus());
+        assertEquals(CaseFinanceRules.SETTLEMENT_COMPLETED, savedReceipt.get().getSettlementStatus());
+        assertNotNull(savedReceipt.get().getOccurredAt());
+        assertEquals(new BigDecimal("50.00"), result.getSummary().getCumulativeReceived());
+        assertTrue(result.getPendingTransactions().isEmpty());
+        verify(notifications, never()).send(any(), any(), any());
     }
 
     @Test
@@ -318,7 +366,6 @@ class CaseFinanceServiceTest {
     void shouldLimitFinanceDetailForCaseCollaborators() {
         when(access.require(CASE_ID, handler, false, null)).thenReturn(caseRecord());
         when(members.selectCount(any())).thenReturn(0L, 1L);
-        allowFinanceSubmission(handler);
         doNothing().when(access).requireHandler(any(CaseRecord.class), eq(handler));
         when(invoiceService.list(CASE_ID, handler)).thenReturn(List.of());
 
@@ -328,23 +375,52 @@ class CaseFinanceServiceTest {
         assertFalse(result.isCanViewFinancialTotals());
         assertNull(result.getSummary().getCumulativeReceivable());
         assertNull(result.getSummary().getCumulativeInvoiced());
-        assertTrue(result.isCanSubmitReceipt());
-        assertTrue(result.isCanSubmitAdjustment());
-        assertTrue(result.isCanSubmitTransaction());
+        assertFalse(result.isCanSubmitReceipt());
+        assertFalse(result.isCanSubmitAdjustment());
+        assertFalse(result.isCanSubmitTransaction());
+        verify(transactions, never()).selectList(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"co-user", "assistant-user", "sales-user"})
+    void shouldKeepInvoicesAndOnlyCurrentAllocationInLimitedFinanceDetails(String userId) {
+        RequestContext viewer = RequestContext.builder()
+                .tenantId(TENANT_ID).userId(userId).username(userId).build();
+        CaseInvoiceVO invoice = new CaseInvoiceVO();
+        invoice.setId("invoice-a");
+        CaseInvoiceAllocationVO allocation = new CaseInvoiceAllocationVO();
+        allocation.setSubjectId(userId);
+        allocation.setAllocationRatio(new BigDecimal("50.0000"));
+        invoice.setAllocations(List.of(allocation));
+        when(access.require(CASE_ID, viewer, false, null)).thenReturn(caseRecord());
+        when(members.selectCount(any())).thenReturn(0L);
+        when(invoiceService.list(CASE_ID, viewer)).thenReturn(List.of(invoice));
+
+        var result = service.detail(CASE_ID, viewer);
+
+        assertTrue(result.isLimitedFinanceView());
+        assertFalse(result.isCanViewFinancialTotals());
+        assertNull(result.getSummary().getCumulativeReceivable());
+        assertNull(result.getSummary().getCumulativeInvoiced());
+        assertNull(result.getSummary().getCumulativeReceived());
+        assertTrue(result.getTransactions().isEmpty());
+        assertTrue(result.getPendingTransactions().isEmpty());
+        assertEquals(1, result.getInvoices().size());
+        assertEquals(List.of(userId), result.getInvoices().get(0).getAllocations().stream()
+                .map(CaseInvoiceAllocationVO::getSubjectId).toList());
         verify(transactions, never()).selectList(any());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {CaseFinanceRules.RECEIPT, CaseFinanceRules.REFUND,
             CaseFinanceRules.INVOICE_VOID, CaseFinanceRules.INVOICE_REFUND})
-    void leadLawyerCanSubmitAndSeeEachPendingTransactionWithoutFinanceApprovalRights(String type) {
+    void leadLawyerCannotCreateFinanceTransactions(String type) {
         CaseRecord row = caseRecord();
         row.setCaseStatus(CaseRules.CONTRACT_EFFECTIVE);
         var invoice = issuedInvoice("invoice-a", "200.00");
         var previousReceipt = receipt(CaseFinanceRules.CONFIRMED, "50.00");
         previousReceipt.setInvoiceId(invoice.getId());
         when(access.require(CASE_ID, handler, true, null)).thenReturn(row);
-        allowFinanceSubmission(handler);
         when(members.selectCount(any())).thenReturn(1L);
         when(invoices.selectOne(any())).thenReturn(invoice);
         when(intakeFees.selectOne(any())).thenReturn(intakeFee());
@@ -356,25 +432,11 @@ class CaseFinanceServiceTest {
             return 1;
         });
 
-        boolean voidsInvoice = CaseFinanceRules.INVOICE_VOID.equals(type) || CaseFinanceRules.INVOICE_REFUND.equals(type);
-        BigDecimal amount = CaseFinanceRules.INVOICE_VOID.equals(type) ? BigDecimal.ZERO : BigDecimal.TEN;
-        var request = new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, type, amount,
-                CaseFinanceRules.LAWYER_FEE, "当事人", "123456789", "开户行", null, null, null,
-                invoice.getId(), voidsInvoice ? BigDecimal.TEN : null, null, null, null, "申请原因", "request-" + type, null);
+        var exception = assertThrows(IllegalArgumentException.class,
+                () -> service.submitTransaction(transactionRequest(type, "10.00", invoice.getId()), handler));
 
-        var result = service.submitTransaction(request, handler);
-
-        assertTrue(result.isCanViewFinancialTotals());
-        assertTrue(result.isCanSubmitReceipt());
-        assertTrue(result.isCanSubmitAdjustment());
-        assertFalse(result.isCanReviewTransaction());
-        assertFalse(result.isCanCompleteReservePayment());
-        assertEquals(1, result.getPendingTransactions().size());
-        var pending = result.getPendingTransactions().get(0);
-        assertEquals(type, pending.getTransactionType());
-        assertEquals(handler.getUserId(), pending.getApplicantUserId());
-        assertEquals(CaseFinanceRules.PENDING, pending.getApprovalStatus());
-        verify(notifications).send(eq(row), argThat(application -> application.getId().equals(pending.getId())), eq(handler));
+        assertEquals("仅当前租户财务主管可新增案件收支明细", exception.getMessage());
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
     }
 
     @Test
@@ -399,11 +461,53 @@ class CaseFinanceServiceTest {
 
         verify(transactions).insert(argThat(saved -> CaseFinanceRules.INVOICE_VOID.equals(saved.getTransactionType())
                 && finance.getUserId().equals(saved.getApplicantUserId())));
-        verify(notifications).send(any(CaseRecord.class), any(CaseFinanceTransaction.class), eq(finance));
+        verify(notifications, never()).send(any(), any(), any());
+        verify(transactions).insert(argThat(saved -> CaseFinanceRules.CONFIRMED.equals(saved.getTransactionStatus())
+                && CaseFinanceRules.APPROVED.equals(saved.getApprovalStatus())
+                && CaseFinanceRules.SETTLEMENT_COMPLETED.equals(saved.getSettlementStatus())
+                && finance.getUserId().equals(saved.getConfirmedBy())));
     }
 
     @Test
-    void financeManagerCanResubmitRejectedVoidButCannotEditApprovedTransaction() {
+    void nonFinanceManagerCannotDeleteFinanceTransaction() {
+        var request = new CaseFinanceRequest.DeleteTransaction(CASE_ID, 4L, RECEIPT_ID);
+
+        assertThrows(IllegalArgumentException.class, () -> service.deleteTransaction(request, handler));
+
+        verifyNoInteractions(access, transactions, notifications);
+    }
+
+    @Test
+    void financeManagerCanDeleteTransactionAndRefreshSummary() {
+        CaseRecord row = caseRecord();
+        CaseFinanceTransaction transaction = transaction(CaseFinanceRules.RECEIPT, "100.00",
+                CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
+        transaction.setInvoiceId(null);
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(transaction);
+        when(transactions.selectList(any())).thenReturn(List.of());
+        when(invoices.selectList(any())).thenReturn(List.of());
+        when(allocations.selectList(any())).thenReturn(List.of());
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of());
+        when(records.update(isNull(), any())).thenReturn(1);
+
+        var result = service.deleteTransaction(new CaseFinanceRequest.DeleteTransaction(CASE_ID, 4L, RECEIPT_ID), finance);
+
+        assertEquals(1, transaction.getDeleteFlag());
+        verify(transactions).updateById(transaction);
+        verify(notifications).complete(transaction, finance);
+        assertEquals(5L, result.getRevision());
+        var action = org.mockito.ArgumentCaptor.forClass(com.lawoffice.casefile.entity.CaseBusinessAction.class);
+        verify(actions).insert(action.capture());
+        assertEquals("deleted", action.getValue().getActionStatus());
+        assertTrue(action.getValue().getRemark().contains("收费"));
+    }
+
+    @Test
+    void financeManagerCanEditRejectedAndApprovedVoidTransactions() {
         CaseRecord row = caseRecord();
         CaseInvoice invoice = issuedInvoice("invoice-a", "500.00");
         CaseFinanceTransaction rejected = receipt(CaseFinanceRules.REJECTED, "0.00");
@@ -428,17 +532,26 @@ class CaseFinanceServiceTest {
 
         var updatedDetail = service.updateTransaction(request, finance);
 
-        assertEquals(CaseFinanceRules.PENDING, rejected.getApprovalStatus());
-        assertEquals(CaseFinanceRules.PENDING, rejected.getTransactionStatus());
+        assertEquals(CaseFinanceRules.APPROVED, rejected.getApprovalStatus());
+        assertEquals(CaseFinanceRules.CONFIRMED, rejected.getTransactionStatus());
+        assertEquals(CaseFinanceRules.SETTLEMENT_COMPLETED, rejected.getSettlementStatus());
         assertNull(rejected.getReviewerUserId());
         assertNull(rejected.getReviewComment());
-        assertTrue(updatedDetail.getPendingTransactions().get(0).isCanEdit());
-        assertTrue(updatedDetail.getPendingTransactions().get(0).isCanReview());
-        assertFalse(updatedDetail.isCanSubmitReceipt());
+        assertEquals(finance.getUserId(), rejected.getConfirmedBy());
+        assertNotNull(rejected.getConfirmedAt());
+        var updatedTransaction = updatedDetail.getTransactions().stream()
+                .filter(item -> RECEIPT_ID.equals(item.getId())).findFirst().orElseThrow();
+        assertTrue(updatedTransaction.isCanEdit());
+        assertFalse(updatedTransaction.isCanReview());
+        assertTrue(updatedDetail.isCanSubmitReceipt());
         assertTrue(updatedDetail.isCanSubmitAdjustment());
         assertTrue(updatedDetail.isCanSubmitTransaction());
         verify(transactions).updateById(rejected);
-        verify(notifications).send(row, rejected, finance);
+        verify(notifications, never()).send(any(), any(), any());
+        var editAction = org.mockito.ArgumentCaptor.forClass(com.lawoffice.casefile.entity.CaseBusinessAction.class);
+        verify(actions).insert(editAction.capture());
+        assertEquals("updated", editAction.getValue().getActionStatus());
+        assertTrue(editAction.getValue().getRemark().contains("退票金额"));
 
         rejected.setApprovalStatus(CaseFinanceRules.APPROVED);
         rejected.setSettlementStatus(CaseFinanceRules.SETTLEMENT_COMPLETED);
@@ -447,9 +560,8 @@ class CaseFinanceServiceTest {
         var approvedRequest = new CaseFinanceRequest.UpdateTransaction(CASE_ID, 5L, RECEIPT_ID, BigDecimal.ZERO,
                 null, null, null, null, java.time.LocalDateTime.now(), null, null, invoice.getId(),
                 new BigDecimal("400.00"), null, null, "approval-a", "修改后的退票原因", "修改后备注");
-        var exception = assertThrows(IllegalArgumentException.class,
-                () -> service.updateTransaction(approvedRequest, finance));
-        assertEquals("已审核通过的收支申请不可修改", exception.getMessage());
+        service.updateTransaction(approvedRequest, finance);
+        assertEquals(CaseFinanceRules.APPROVED, rejected.getApprovalStatus());
     }
 
 
@@ -505,6 +617,7 @@ class CaseFinanceServiceTest {
     }
 
     private void allowFinanceSubmission(RequestContext context) {
+        when(roles.isFinanceManager(context)).thenReturn(true);
         Permission edit = new Permission();
         edit.setPerms(CaseRules.EDIT);
         when(users.getUserPermissionsInCurrentTenant(context.getUserId())).thenReturn(List.of(edit));

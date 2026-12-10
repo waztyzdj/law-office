@@ -73,7 +73,7 @@ public class CaseContractApplicationServiceImpl implements ICaseContractApplicat
     @Transactional(rollbackFor=Exception.class)
     public CaseInvoiceAddressVO saveAddress(CaseInvoiceAddressRequest request, RequestContext context) {
         CaseRecord row = access.require(request.caseId(), context, false, null);
-        if (!canApply(row, context)) throw new IllegalArgumentException("仅有案件编辑权限的本案办理人或管理员可维护收件地址");
+        if (!canApply(row, context)) throw new IllegalArgumentException("仅本案主办律师可维护收件地址");
         return addressBook.saveForCurrentUser(request, context);
     }
 
@@ -81,7 +81,7 @@ public class CaseContractApplicationServiceImpl implements ICaseContractApplicat
     @Transactional(rollbackFor=Exception.class)
     public CaseContractApplicationVO apply(CaseContractApplicationRequest.Apply request,RequestContext context) {
         CaseRecord row=access.require(request.caseId(),context,true,request.revision());
-        if (!canApply(row,context)) throw new IllegalArgumentException("仅有案件编辑权限的本案办理人或管理员可申请合同");
+        if (!canApply(row,context)) throw new IllegalArgumentException("仅本案主办律师可申请合同");
         validate(request);
         CaseContract contract=requireApprovedContract(row,request.contractId());
         if (!filesByRelation(row.getId()).containsKey(contract.getFileRelationId()))
@@ -194,10 +194,7 @@ public class CaseContractApplicationServiceImpl implements ICaseContractApplicat
         if (users.getUserPermissionsInCurrentTenant(context.getUserId()).stream()
                 .noneMatch(permission -> CaseRules.EDIT.equals(permission.getPerms()))) return false;
         try { access.requireHandler(row,context);return true; }
-        catch (IllegalArgumentException denied) {
-            try { access.requireAdministrator(context);return true; }
-            catch (RuntimeException ignored) { return false; }
-        }
+        catch (IllegalArgumentException denied) { return false; }
     }
 
     /** 模板选项仅来源于本案已审核正式文件，不能提交其他案件或尚未审核的合同ID。 */

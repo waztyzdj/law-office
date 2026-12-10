@@ -94,6 +94,7 @@ public class DocumentBusinessAccessServiceImpl implements IDocumentBusinessAcces
                 .filter(relation -> fileMap.containsKey(relation.getFileId()))
                 .filter(relation -> accessibleBizIds.getOrDefault(relation.getBizType(), Collections.emptySet())
                         .contains(relation.getBizId()))
+                .filter(relation -> hasBusinessRelationAccess(relation, context))
                 .toList());
         return context.cache().getAccessibleBusinessRelations();
     }
@@ -226,7 +227,7 @@ public class DocumentBusinessAccessServiceImpl implements IDocumentBusinessAcces
             return false;
         }
         IBusinessDocumentProvider provider = documentVirtualNodeService.findBusinessDocumentProvider(relation.getBizType());
-        return provider != null && provider.canAccess(relation.getBizId(), toBusinessDocumentAccessContext(context));
+        return provider != null && provider.canAccess(relation, toBusinessDocumentAccessContext(context));
     }
 
     /**

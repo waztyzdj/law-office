@@ -78,14 +78,15 @@ class CaseFileServiceTest {
     }
 
     @Test
-    void shouldAllowCurrentTenantAdministratorWhoIsNotAHandler() {
+    void shouldNotAllowTenantAdministratorWhoIsNotAHandlerToEditClosureMaterials() {
         doThrow(new IllegalArgumentException("非办理人")).when(access).requireHandler(row,context);
 
-        assertTrue(service.canEditClosureMaterials(row,context));
-        service.upload("case-a",file,uploadRequest("closure_report"),context);
+        assertFalse(service.canEditClosureMaterials(row,context));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.upload("case-a",file,uploadRequest("closure_report"),context));
 
-        verify(access,times(2)).requireAdministrator(context);
-        verify(files).uploadFile(anyString(),eq(file),any());
+        verify(access,never()).requireAdministrator(context);
+        verifyNoInteractions(files);
     }
 
     @Test

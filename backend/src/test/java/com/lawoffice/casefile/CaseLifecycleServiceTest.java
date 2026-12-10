@@ -131,6 +131,7 @@ class CaseLifecycleServiceTest {
     @SuppressWarnings("unchecked")
     void shouldCreateReviewStageOnlyWhenIntakeSubmissionSucceeds() {
         when(records.update(isNull(), any(Wrapper.class))).thenReturn(1);
+        when(reviewAccess.operatorName(context)).thenReturn("王律师");
 
         var result = service.action(submitRequest(), context);
 
@@ -151,6 +152,8 @@ class CaseLifecycleServiceTest {
         var action = ArgumentCaptor.forClass(CaseBusinessAction.class);
         verify(actions).insert(action.capture());
         assertEquals("submitted", action.getValue().getActionStatus());
+        assertEquals("王律师", action.getValue().getOperatorName());
+        assertEquals(context.getUserId(), action.getValue().getOperatorUserId());
         assertEquals(stage.getValue().getId(), action.getValue().getStageInstanceId());
         verify(notifications).send(draft,stage.getValue(),context);
     }

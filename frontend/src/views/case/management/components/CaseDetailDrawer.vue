@@ -16,6 +16,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { isCaseFinanceTransactionType } from '#/api/case/todo';
 import { DeleteOutlined } from '@ant-design/icons-vue';
 import { useVbenDrawer } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 import {
   Alert,
   Button,
@@ -68,6 +69,7 @@ type WorkbenchTab = 'case' | 'finance' | 'closing';
 
 const props = defineProps<{ canEdit: boolean; canManage: boolean }>();
 const emit = defineEmits<{ changed: []; closed: [] }>();
+const userStore = useUserStore();
 const id = ref('');
 const detail = ref<CaseDetail>();
 const intake = ref<CaseIntakeDetail>();
@@ -130,6 +132,16 @@ const financePanel = ref<InstanceType<typeof CaseFinancePanel>>();
 const isOpen = ref(false);
 let token = 0;
 const row = computed(() => detail.value?.record);
+const leadLawyerName = computed(() => {
+  const lead = detail.value?.members.find((member) => member.relationType === 'lead_lawyer');
+  return lead?.userName || lead?.userId || '主办律师';
+});
+const isLeadLawyer = computed(() => {
+  const currentUserId = userStore.userInfo?.userId;
+  return !!currentUserId && detail.value?.members.some(
+    (member) => member.relationType === 'lead_lawyer' && member.userId === currentUserId,
+  ) === true;
+});
 const financePayerName = computed(() => detail.value?.parties.find((party) => party.relationType === 'entrusting')?.partyName ?? '');
 const readOnly = computed(() => ['close_finance_pending', 'closed_unarchived', 'archive_pending', 'archived'].includes(row.value?.caseStatus || ''));
 const intakeApproved = computed(() => hasCaseIntakeApproval(detail.value, lifecycle.value));
@@ -141,7 +153,7 @@ const headerLifecycle = computed(() => lifecycle.value && ({
     ...lifecycle.value.actions.filter((action) => !['contract_apply', 'closure_apply'].includes(action.actionCode)),
   ].filter((action) => !readOnly.value || action.actionCode === 'case_export'
     || (action.actionCode === 'archive_submit' && ['closed_unarchived', 'close_finance_pending', 'archive_pending'].includes(row.value?.caseStatus || '')))
-    .filter((action) => props.canEdit || !['edit_draft', 'intake_collect', 'intake_submit'].includes(action.actionCode))
+    .filter((action) => isLeadLawyer.value || action.actionCode === 'case_export')
     .map((action) => ({
     ...action,
     enabled: action.enabled && !loading.value
@@ -153,12 +165,13 @@ const { partyRows, partyColumns, logRows, logColumns } =
   useCaseDetailTables(detail, history, lifecycle);
 const draft = computed(
   () =>
-    props.canEdit &&
+    props.canEdit && isLeadLawyer.value &&
     ['draft', 'intake_rejected'].includes(row.value?.caseStatus || '') &&
     lifecycle.value?.actions.some((action) => action.actionCode === 'edit_draft'),
 );
 const canAdjust = computed(
-  () => !readOnly.value && props.canManage && ['processing', 'contract_effective'].includes(row.value?.caseStatus || ''),
+  () => !readOnly.value && isLeadLawyer.value && (props.canEdit || props.canManage)
+    && ['processing', 'contract_effective'].includes(row.value?.caseStatus || ''),
 );
 const caseNavItems = computed<CaseSectionNavItem[]>(() => [
   { key: 'case-detail', label: '案件基本信息' },
@@ -178,7 +191,7 @@ const caseNavItems = computed<CaseSectionNavItem[]>(() => [
   { key: 'case-risk-opinion', label: '风控意见', count: lifecycle.value?.riskOpinion ? 1 : 0 },
   { key: 'case-finance-opinion', label: '财务意见', count: lifecycle.value?.financeOpinion ? 1 : 0 },
   { key: 'case-work-records', label: '办案记录', count: workRecordCount.value },
-  { key: 'case-log', label: '案件日志', count: logRows.value.length },
+  ...(lifecycle.value?.canViewOperationLog ? [{ key: 'case-log', label: '案件日志', count: logRows.value.length }] : []),
 ]);
 const financeNavItems = computed<CaseSectionNavItem[]>(() => [
   { key: 'finance-detail', label: '财务详情' },
@@ -248,7 +261,6 @@ async function load() {
   contractsFailed.value = false;
   const results = await Promise.allSettled([
     getCase(id.value),
-    listHistory(id.value),
     getCaseIntake(id.value),
     getCaseLifecycle(id.value),
     listCaseFiles(id.value),
@@ -256,19 +268,27 @@ async function load() {
     getCaseContractApplicationOptions(id.value),
   ]);
   if (sequence !== token) return;
-  const [caseResult, historyResult, intakeResult, lifecycleResult, filesResult, contractsResult, contractOptionsResult] = results;
+  const [caseResult, intakeResult, lifecycleResult, filesResult, contractsResult, contractOptionsResult] = results;
   if (caseResult.status === 'rejected') {
     detail.value = undefined;
     failed.value = true;
   } else {
     detail.value = caseResult.value;
   }
-  if (historyResult.status === 'fulfilled') history.value = historyResult.value;
-  else historyFailed.value = true;
   if (intakeResult.status === 'fulfilled') intake.value = intakeResult.value;
   else { intake.value = undefined; intakeFailed.value = true; }
   if (lifecycleResult.status === 'fulfilled') lifecycle.value = lifecycleResult.value;
   else { lifecycle.value = undefined; lifecycleFailed.value = true; }
+  if (lifecycle.value?.canViewOperationLog) {
+    try {
+      history.value = await listHistory(id.value);
+    } catch {
+      if (sequence === token) historyFailed.value = true;
+    }
+  } else {
+    history.value = [];
+  }
+  if (sequence !== token) return;
   if (filesResult.status === 'fulfilled') files.value = filesResult.value;
   else filesFailed.value = true;
   if (contractsResult.status === 'fulfilled') contracts.value = contractsResult.value;
@@ -543,11 +563,10 @@ defineExpose({ open });
       >
         <template #actions>
           <Button
-          v-if="!readOnly && contracts?.canUploadPreliminary" type="primary"
-            :disabled="busy || loading || contractsFailed || !contracts?.canSubmit"
-            :title="!contracts?.canSubmit ? '请先上传预审合同' : undefined"
+          v-if="!readOnly && contracts?.canSubmit" type="primary"
+            :disabled="busy || loading || contractsFailed"
             @click="contractPanel?.openSubmission()"
-          >提交预审合同</Button>
+          >提交合同审核</Button>
           <Button
           v-if="!readOnly && (contracts?.canUploadFormal || contracts?.canApprove)" type="primary"
             :disabled="busy || loading || contractsFailed || !contracts?.canApprove"
@@ -619,11 +638,12 @@ defineExpose({ open });
                 :error="lifecycleFailed ? '财务意见加载失败，请重试' : ''" @retry="load" @saved="reloadAfterChange"
               />
               <CaseWorkRecordPanel
-                :case-id="row.id" :case-title="row.caseTitle" :disabled="busy || loading" :read-only="readOnly"
+                :case-id="row.id" :case-title="row.caseTitle" :disabled="busy || loading" :read-only="readOnly || !isLeadLawyer"
                 @changed="reloadAfterChange" @busy="handleContractBusy" @opened="workRecordOpened = $event"
                 @count="workRecordCount = $event"
               />
               <CaseRelatedTable
+                v-if="lifecycle?.canViewOperationLog"
                 id="case-log"
                 title="案件日志"
                 :rows="logRows"
@@ -653,7 +673,7 @@ defineExpose({ open });
             <div ref="closingScrollContainer" class="workbench-scroll" tabindex="0" role="region" aria-label="结案信息内容" @scroll.passive="syncClosingSection">
               <CaseClosurePanel :case-id="row.id" :revision="lifecycle?.revision ?? row.revision"
                 :files="files" :formal-contracts="contracts?.formalContracts ?? []"
-                :lawyer-insight="lifecycle?.lawyerInsight" :can-edit="!readOnly && !!lifecycle?.canEditClosureMaterials"
+                :lawyer-insight="lifecycle?.lawyerInsight" :can-edit="!readOnly && isLeadLawyer && !!lifecycle?.canEditClosureMaterials"
                 :loading="loading" :disabled="busy" :failed="filesFailed"
                 :contracts-failed="contractsFailed" :lifecycle-failed="lifecycleFailed"
                 @changed="reloadAfterChange" @busy="handleContractBusy" @retry="load" />
@@ -688,7 +708,7 @@ defineExpose({ open });
     />
     <CaseFormDrawer ref="editDrawer" :z-index="1100" @saved="emit('changed')" @closed="handleEditorClosed" />
     <Modal v-model:open="editingMembers" title="调整案件参与人员" :confirm-loading="busy" :width="720" @ok="saveMembers">
-      <CaseMembers v-model:value="members" :public-source="row?.sourceType === 'public'" />
+      <CaseMembers v-model:value="members" :public-source="row?.sourceType === 'public'" :fixed-lead-lawyer-name="leadLawyerName" />
     </Modal>
   </Drawer>
 </template>

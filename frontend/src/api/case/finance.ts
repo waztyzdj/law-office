@@ -43,6 +43,7 @@ export interface CaseFinanceTransaction {
   confirmedAt?: string;
   remark?: string;
   canEdit?: boolean;
+  canDelete?: boolean;
   canReview?: boolean;
 }
 
@@ -168,6 +169,9 @@ export interface CaseInvoiceRecord {
   allocations?: CaseInvoiceAllocation[];
   canConfirmAllocation?: boolean;
   canEditIssueInfo?: boolean;
+  canDownload?: boolean;
+  invoiceFileName?: string;
+  invoiceFileNo?: string;
   receivableAmount?: number;
   receivedAmount?: number;
 }
@@ -273,8 +277,15 @@ export const applyCaseInvoice = (request: CaseInvoiceApplyRequest) =>
 export const listCaseInvoices = (id: string) =>
   requestClient.post<CaseInvoiceRecord[]>('/case/finance/invoice/list', { id });
 
-export const updateCaseInvoiceIssue = (request: UpdateCaseInvoiceIssueRequest) =>
-  requestClient.post<CaseInvoiceRecord>('/case/finance/invoice/issue', request);
+export const updateCaseInvoiceIssue = (request: UpdateCaseInvoiceIssueRequest, file?: File) => {
+  const url = '/case/finance/invoice/issue';
+  return file
+    ? requestClient.upload<CaseInvoiceRecord>(url, { ...request, file })
+    : requestClient.post<CaseInvoiceRecord>(url, request);
+};
+
+export const downloadCaseInvoice = (id: string) =>
+  requestClient.download<Blob>(`/case/finance/invoice/download/${encodeURIComponent(id)}`);
 
 export const saveCaseInvoiceAddress = (request: CaseInvoiceAddress & { caseId: string }) =>
   requestClient.post<CaseInvoiceAddress>('/case/finance/invoice/address/save', request);
@@ -284,6 +295,12 @@ export const submitCaseFinanceTransaction = (request: SubmitCaseFinanceTransacti
 
 export const updateCaseFinanceTransaction = (request: UpdateCaseFinanceTransactionRequest) =>
   requestClient.post<CaseFinanceDetail>('/case/finance/transaction/update', request);
+
+export const deleteCaseFinanceTransaction = (request: {
+  caseId: string;
+  revision: number;
+  transactionId: string;
+}) => requestClient.post<CaseFinanceDetail>('/case/finance/transaction/delete', request);
 
 export const reviewCaseFinanceTransaction = (request: ReviewCaseFinanceTransactionRequest) =>
   requestClient.post<CaseFinanceDetail>('/case/finance/transaction/review', request);

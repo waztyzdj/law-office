@@ -10,7 +10,7 @@ public interface ICaseManagement {
     CasePageVO page(Page req, RequestContext ctx);
     /** 返回案件及脱敏关系快照。 */
     Map<String,Object> detail(String id, RequestContext ctx);
-    /** 首次保存时分配案件编号，后续保存校验版本。 */
+    /** 首次保存时分配案件编号并将当前登录人设为主办律师，后续保存校验版本。 */
     Map<String,Object> save(Draft req, RequestContext ctx);
     /** 仅删除可编辑草稿。 */
     void delete(Change req, RequestContext ctx);

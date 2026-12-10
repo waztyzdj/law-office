@@ -2,10 +2,15 @@
 import type { Member, MemberRole } from '#/api/case/management';
 import type { UserPickerChangePayload } from '#/components/user-picker';
 import { computed } from 'vue';
+import { Input } from 'ant-design-vue';
 import { UserPicker } from '#/components/user-picker';
 import { memberRoles, options } from '../constants';
 import CaseFormRow from './CaseFormRow.vue';
-const props = withDefaults(defineProps<{ value?: Member[]; publicSource: boolean }>(), {
+const props = withDefaults(defineProps<{
+  value?: Member[];
+  publicSource: boolean;
+  fixedLeadLawyerName?: string;
+}>(), {
   value: () => [],
 });
 const emit = defineEmits<{ 'update:value': [Member[]] }>();
@@ -49,7 +54,13 @@ function update(role: MemberRole, { users }: UserPickerChangePayload) {
 <template>
   <div class="grid w-full gap-4">
     <CaseFormRow v-for="role in roles" :key="role.value" :label="role.label">
+      <Input
+        v-if="role.value === 'lead_lawyer' && fixedLeadLawyerName !== undefined"
+        :value="fixedLeadLawyerName"
+        disabled
+      />
       <UserPicker
+        v-else
         class="case-member-picker"
         :mode="single(role.value) ? 'single' : 'multiple'"
         :value="selection(role.value)"

@@ -20,7 +20,7 @@ import {
   message,
 } from 'ant-design-vue';
 import { getCaseIntake, saveCaseIntake } from '#/api/case/management';
-import { feeMethods, options } from '../constants';
+import { feeMethods, litigationStages, options, sortLitigationStages } from '../constants';
 
 const emit = defineEmits<{ saved: [] }>();
 const formRef = ref<{ validate: () => Promise<void> }>();
@@ -47,20 +47,7 @@ const form = reactive({
   supplement: '',
 });
 
-const litigationStageOptions = [
-  { value: 'pre_litigation_preservation', label: '诉前保全' },
-  { value: 'first_instance', label: '一审' },
-  { value: 'retrial', label: '再审' },
-  { value: 'execution_objection', label: '执行异议阶段' },
-  { value: 'arbitration', label: '仲裁阶段' },
-  { value: 'second_instance', label: '二审' },
-  { value: 'litigation_preservation', label: '诉讼保全' },
-  { value: 'civil_supervision', label: '民事监督' },
-  { value: 'jurisdiction_objection', label: '管辖权异议阶段' },
-  { value: 'protest', label: '抗诉阶段' },
-  { value: 'execution', label: '执行' },
-  { value: 'special_procedure', label: '特殊程序' },
-];
+const litigationStageOptions = options(litigationStages);
 const feeMethodOptions = options(feeMethods);
 const yesNoOptions = [
   { value: true, label: '是' },
@@ -114,7 +101,7 @@ async function open(record: Pick<CaseRecord, 'id' | 'revision'>) {
     intakeDetail.value = detail;
     caseRecord.value = { id: detail.caseId, revision: detail.revision };
     Object.assign(form, {
-      litigationStages: [...(detail.caseInfo?.litigationStages ?? [])],
+      litigationStages: sortLitigationStages(detail.caseInfo?.litigationStages),
       legalAid: detail.caseInfo?.legalAid ?? false,
       overseasLegalService: detail.caseInfo?.overseasLegalService ?? null,
       overseasCountries: detail.caseInfo?.overseasLegalService ? detail.caseInfo.overseasCountries ?? '' : '',
@@ -150,7 +137,7 @@ async function submit() {
   try {
     await formRef.value?.validate();
     const caseInfo: CaseIntakeInfo = {
-      litigationStages: [...form.litigationStages],
+      litigationStages: sortLitigationStages(form.litigationStages),
       legalAid: form.legalAid,
       overseasLegalService: form.overseasLegalService,
       overseasCountries: form.overseasLegalService ? form.overseasCountries.trim() : '',
@@ -202,6 +189,7 @@ defineExpose({ open });
         <section class="intake-section">
           <h3 class="intake-section-title">案件信息</h3>
           <FormItem
+            class="litigation-stage-item"
             name="litigationStages"
             label="委托阶段"
             :rules="[{ required: true, type: 'array', min: 1, message: '请选择委托阶段' }]"
@@ -362,6 +350,16 @@ defineExpose({ open });
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px 14px;
+}
+@media (min-width: 640px) {
+  .litigation-stage-item :deep(.ant-form-item-label > label) {
+    display: flex;
+    height: auto;
+    justify-content: flex-end;
+  }
+  .litigation-stage-item :deep(.ant-checkbox-wrapper) {
+    font-size: var(--font-size-base);
+  }
 }
 @media (max-width: 639px) {
   .intake-form :deep(.ant-form-item) {

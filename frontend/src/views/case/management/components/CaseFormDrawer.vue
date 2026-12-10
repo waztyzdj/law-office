@@ -11,6 +11,7 @@ import type { DepartInfo } from '#/api/system/depart';
 import type { VbenFormSchema } from '#/adapter/form';
 import { computed, markRaw, nextTick, ref } from 'vue';
 import { useVbenDrawer } from '@vben/common-ui';
+import { useUserStore } from '@vben/stores';
 import { Alert, Button, message } from 'ant-design-vue';
 import { cleanFormPayload, useVbenForm } from '#/adapter/form';
 import { listCauses, saveCase } from '#/api/case/management';
@@ -32,6 +33,7 @@ import CaseParties from './CaseParties.vue';
 
 const props = withDefaults(defineProps<{ zIndex?: number }>(), { zIndex: 1000 });
 const emit = defineEmits<{ saved: [CaseDetail]; closed: [] }>();
+const userStore = useUserStore();
 const type = ref<CaseType>('civil');
 const prior = ref<CaseDetail>();
 const departments = ref<DepartInfo[]>([]),
@@ -186,7 +188,14 @@ function schema(): VbenFormSchema[] {
     modelPropName: 'value',
     hideLabel: true,
     defaultValue: [],
-    componentProps: (values) => ({ publicSource: values.sourceType === 'public' }),
+    componentProps: (values) => ({
+      publicSource: values.sourceType === 'public',
+      fixedLeadLawyerName: prior.value
+        ? prior.value.members.find((member) => member.relationType === 'lead_lawyer')?.userName
+          || prior.value.members.find((member) => member.relationType === 'lead_lawyer')?.userId
+          || '主办律师'
+        : userStore.userInfo?.realName || userStore.userInfo?.username || '当前登录人',
+    }),
   });
   if (type.value === 'criminal') {
     items.push({

@@ -173,7 +173,7 @@ public class CaseWorkRecordServiceImpl
         return row;
     }
 
-    /** 管理员和案件创建人没有隐含写权；必须仍是本案主办、协办律师或律助。 */
+    /** 管理员和案件创建人没有隐含写权；仅本案主办律师可维护办案记录。 */
     private void requireCanMaintain(CaseRecord caseRow, RequestContext context) {
         if (CaseRules.isReadOnlyCaseStatus(caseRow.getCaseStatus()))
             throw new IllegalArgumentException("结案审核通过后案件进入归档只读阶段，不能维护办案记录");
@@ -183,8 +183,8 @@ public class CaseWorkRecordServiceImpl
         long count = members.selectCount(new LambdaQueryWrapper<CaseUserRelation>()
                 .eq(CaseUserRelation::getTenantId, context.getTenantId()).eq(CaseUserRelation::getCaseId, caseRow.getId())
                 .eq(CaseUserRelation::getUserId, context.getUserId()).eq(CaseUserRelation::getDeleteFlag, 0)
-                .in(CaseUserRelation::getRelationType, CaseRules.LAWYERS));
-        if (count == 0) throw new PermissionDeniedException("仅当前案件办理律师或律助可维护办案记录", CaseRules.EDIT);
+                .eq(CaseUserRelation::getRelationType, CaseRules.LEAD));
+        if (count == 0) throw new PermissionDeniedException("仅本案主办律师可维护办案记录", CaseRules.EDIT);
     }
 
     /** 能力字段与写入校验共用同一规则，不向可见但只读的用户展示维护按钮。 */

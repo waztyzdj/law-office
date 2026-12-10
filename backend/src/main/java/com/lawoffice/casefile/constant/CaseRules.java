@@ -78,6 +78,7 @@ public final class CaseRules {
             SALES="business_manager", SOURCE="source_provider";
     public static final Set<String> LAWYERS=Set.of(LEAD, CO, ASSIST);
     public static final Set<String> MEMBERS=Set.of(LEAD, CO, ASSIST, SALES, SOURCE);
+    public static final int MAX_MEMBERS = 200;
     public static final Set<String> PARTY_ROLES=Set.of("entrusting","relative_opponent","interested_party","criminal_suspect");
     public static final Set<String> PARTY_TYPES=Set.of("person","company","government","social_org_other");
     public static final Set<String> CRIMINAL_TYPES=Set.of("defense","victim_representation","civil_victim","civil_defendant");
@@ -92,6 +93,7 @@ public final class CaseRules {
     public static final String BIZ_TYPE_CONTRACT_REVIEW="case_contract_review";
     public static final String CONTRACT_PRELIMINARY="preliminary", CONTRACT_FORMAL="formal";
     public static final String CONTRACT_FILE_PURPOSE="contract";
+    public static final String INVOICE_FILE_PURPOSE="invoice";
     public static final String CONTRACT_FILE_PREFIX="HT", CLOSURE_FILE_PREFIX="JA", OTHER_FILE_PREFIX="FJ";
     public static final Set<String> INTAKE_STAGES=Set.of("pre_litigation_preservation","arbitration","jurisdiction_objection",
             "first_instance","second_instance","protest","litigation_preservation","execution",

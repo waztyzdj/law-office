@@ -9,6 +9,7 @@ import com.lawoffice.casefile.service.ICaseAccessService;
 import com.lawoffice.casefile.service.ICaseNumberService;
 import com.lawoffice.casefile.service.ICaseRelations;
 import com.lawoffice.casefile.service.ICasePageService;
+import com.lawoffice.casefile.service.ICaseReviewAccessService;
 import com.lawoffice.casefile.service.impl.CaseManagementImpl;
 import com.lawoffice.casefile.vo.CaseRecordVO;
 import com.lawoffice.framework.dto.RequestContext;
@@ -30,7 +31,8 @@ class CaseDetailMetadataTest {
     private final JdbcTemplate jdbc=mock(JdbcTemplate.class);
     private final CaseManagementImpl service=new CaseManagementImpl(
             mock(CaseRecordMapper.class),mock(CaseCauseMapper.class),mock(ICaseNumberService.class),
-            access,relations,mock(CaseChangeRecordMapper.class),new ObjectMapper(),jdbc,mock(ICasePageService.class));
+            access,relations,mock(CaseChangeRecordMapper.class),new ObjectMapper(),jdbc,mock(ICasePageService.class),
+            mock(ICaseReviewAccessService.class));
     private final RequestContext context=RequestContext.builder()
             .tenantId("tenant-a").userId("viewer").username("viewer").build();
 

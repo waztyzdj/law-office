@@ -6,6 +6,8 @@ import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
 import com.lawoffice.casefile.vo.CaseInvoiceOptionsVO;
 import com.lawoffice.casefile.vo.CaseInvoiceVO;
 import com.lawoffice.framework.dto.RequestContext;
+import com.lawoffice.system.vo.FileUploadVO;
+import org.springframework.web.multipart.MultipartFile;
 import java.util.List;
 
 /** 案件发票申请与案件范围内的委托人证件信息查询。 */
@@ -23,10 +25,13 @@ public interface ICaseInvoiceService {
     CaseInvoiceVO detail(String id, RequestContext context);
 
     /** 财务主管在案件锁和申请自身版本号保护下审核待审申请；通过时必填开票资料并原子登记，退回原因必填。 */
-    CaseInvoiceVO review(CaseInvoiceRequest.Review request, RequestContext context);
+    CaseInvoiceVO review(CaseInvoiceRequest.Review request, MultipartFile invoiceFile, RequestContext context);
 
-    /** 财务主管登记或更正已审核发票的票号、票据类型与开票时间，并将审核通过的申请登记为已开票。 */
-    CaseInvoiceVO updateIssueInfo(CaseInvoiceRequest.IssueInfo request, RequestContext context);
+    /** 仅向案件主办律师和财务主管提供审核通过后的电子发票文件。 */
+    FileUploadVO requireDownload(String id, RequestContext context);
+
+    /** 财务主管按申请版本维护开票信息。提供文件时同步更新电子发票，省略文件时保留原关联。 */
+    CaseInvoiceVO updateIssueInfo(CaseInvoiceRequest.IssueInfo request, MultipartFile invoiceFile, RequestContext context);
 
     /** 案件分配人员仅确认自己的发票分配快照，确认结果及通知动作独立留痕。 */
     CaseInvoiceVO confirmAllocation(CaseInvoiceRequest.ConfirmAllocation request, RequestContext context);

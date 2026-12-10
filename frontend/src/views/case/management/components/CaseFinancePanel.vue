@@ -4,6 +4,7 @@ import type { CaseFinanceDetail, CaseFinanceTransaction, CaseInvoiceRecord } fro
 import type { CaseFinanceTransactionType } from '#/api/case/finance';
 
 import { computed, nextTick, ref, watch } from 'vue';
+import { downloadFileFromBlob } from '@vben/utils';
 import {
   Alert,
   Button,
@@ -13,6 +14,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Spin,
   Table,
   message,
@@ -21,10 +23,12 @@ import { useUserStore } from '@vben/stores';
 
 import {
   completeCaseReservePayment,
+  deleteCaseFinanceTransaction,
+  downloadCaseInvoice,
   getCaseFinance,
 } from '#/api/case/finance';
 
-import { feeMethods } from '../constants';
+import { feeMethods, invoiceAllocationRoles } from '../constants';
 import CaseDataSection from './CaseDataSection.vue';
 import CaseInvoiceIssueDrawer from './CaseInvoiceIssueDrawer.vue';
 import CaseFinanceTransactionModal from './CaseFinanceTransactionModal.vue';
@@ -56,6 +60,8 @@ const reserveAllocation = ref<NonNullable<CaseInvoiceRecord['allocations']>[numb
 const reserveAmount = ref<number>();
 const reserveOccurredAt = ref<string>();
 const reserveRemark = ref('');
+const deletingTransactionId = ref<string>();
+const downloadingInvoiceId = ref<string>();
 const getDatePopupContainer = (trigger: HTMLElement) => trigger.parentElement ?? trigger;
 const loading = ref(false);
 const failed = ref(false);
@@ -91,8 +97,8 @@ const invoiceLabels: Record<string, string> = {
 const paymentLabels: Record<string, string> = {
   bank_transfer: '银行转账', cash: '现金', wechat: '微信支付', alipay: '支付宝', other: '其他',
 };
-const approvalLabels: Record<string, string> = { pending: '待审核', approved: '已通过', rejected: '已退回' };
-const settlementLabels: Record<string, string> = { pending: '待退款', completed: '已退款', canceled: '已取消' };
+const saveStatusLabels: Record<string, string> = { pending: '待处理', approved: '已保存', rejected: '需完善' };
+const settlementLabels: Record<string, string> = { pending: '待处理', completed: '已完成', canceled: '已取消' };
 const receiptColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '付款方名称', dataIndex: 'counterpartyName', ellipsis: true, width: 160 },
   { title: '费用类型', dataIndex: 'feeType', align: 'center', width: 100 },
@@ -101,10 +107,10 @@ const receiptColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '支付方式', dataIndex: 'paymentMethod', align: 'center', width: 110 },
   { title: '开票情况', dataIndex: 'invoiceStatus', align: 'center', width: 100 },
   { title: '关联发票', dataIndex: 'invoiceId', ellipsis: true, width: 220 },
-  { title: '状态', dataIndex: 'approvalStatus', align: 'center', width: 120 },
+  { title: '保存状态', dataIndex: 'approvalStatus', align: 'center', width: 120 },
   { title: '备注', dataIndex: 'remark', ellipsis: true, width: 180 },
   { title: '预留提取', dataIndex: 'reserveFlag', align: 'center', width: 100 },
-  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 140 },
+  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 180 },
 ];
 const refundColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '收款方名称', dataIndex: 'counterpartyName', ellipsis: true, width: 160 },
@@ -113,22 +119,22 @@ const refundColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '退款金额', dataIndex: 'amount', align: 'right', width: 130 },
   { title: '退款时间', dataIndex: 'occurredAt', align: 'center', width: 160 },
   { title: '关联审批单', dataIndex: 'approvalReference', ellipsis: true, width: 140 },
-  { title: '申请人', dataIndex: 'applicantName', ellipsis: true, width: 110 },
-  { title: '申请时间', dataIndex: 'submittedAt', align: 'center', width: 160 },
-  { title: '审批状态', dataIndex: 'approvalStatus', align: 'center', width: 110 },
+  { title: '填报人', dataIndex: 'applicantName', ellipsis: true, width: 110 },
+  { title: '填报时间', dataIndex: 'submittedAt', align: 'center', width: 160 },
+  { title: '保存状态', dataIndex: 'approvalStatus', align: 'center', width: 110 },
   { title: '退款状态', dataIndex: 'settlementStatus', align: 'center', width: 110 },
-  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 140 },
+  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 180 },
 ];
 const invoiceVoidColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '退票金额', dataIndex: 'voidAmount', align: 'right', width: 130 },
   { title: '退票原因', dataIndex: 'refundReason', ellipsis: true, width: 220 },
   { title: '退票时间', dataIndex: 'occurredAt', align: 'center', width: 160 },
   { title: '关联审批单', dataIndex: 'approvalReference', ellipsis: true, width: 140 },
-  { title: '申请人', dataIndex: 'applicantName', ellipsis: true, width: 110 },
-  { title: '申请时间', dataIndex: 'submittedAt', align: 'center', width: 160 },
-  { title: '审批状态', dataIndex: 'approvalStatus', align: 'center', width: 110 },
+  { title: '填报人', dataIndex: 'applicantName', ellipsis: true, width: 110 },
+  { title: '填报时间', dataIndex: 'submittedAt', align: 'center', width: 160 },
+  { title: '保存状态', dataIndex: 'approvalStatus', align: 'center', width: 110 },
   { title: '退票状态', dataIndex: 'settlementStatus', align: 'center', width: 110 },
-  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 140 },
+  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 180 },
 ];
 const invoiceRefundColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '收款方名称', dataIndex: 'counterpartyName', ellipsis: true, width: 160 },
@@ -138,11 +144,11 @@ const invoiceRefundColumns: TableColumnsType<CaseFinanceTransaction> = [
   { title: '退票金额', dataIndex: 'voidAmount', align: 'right', width: 130 },
   { title: '退款退票时间', dataIndex: 'occurredAt', align: 'center', width: 160 },
   { title: '关联审批单', dataIndex: 'approvalReference', ellipsis: true, width: 140 },
-  { title: '申请人', dataIndex: 'applicantName', ellipsis: true, width: 110 },
-  { title: '申请时间', dataIndex: 'submittedAt', align: 'center', width: 160 },
-  { title: '审批状态', dataIndex: 'approvalStatus', align: 'center', width: 110 },
+  { title: '填报人', dataIndex: 'applicantName', ellipsis: true, width: 110 },
+  { title: '填报时间', dataIndex: 'submittedAt', align: 'center', width: 160 },
+  { title: '保存状态', dataIndex: 'approvalStatus', align: 'center', width: 110 },
   { title: '退款退票状态', dataIndex: 'settlementStatus', align: 'center', width: 120 },
-  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 140 },
+  { title: '操作', key: 'action', fixed: 'right', align: 'center', width: 180 },
 ];
 async function load() {
   const current = ++sequence;
@@ -241,15 +247,10 @@ function allocationShare(
   allocation: NonNullable<CaseInvoiceRecord['allocations']>[number],
   mode?: CaseInvoiceRecord['allocationMode'],
 ) {
-  if (mode === 'amount') return `¥ ${currency.format(Number(allocation.allocationAmount ?? 0))}`;
-  if (allocation.allocationRatio !== undefined && allocation.allocationRatio !== null) {
-    return `${Number(allocation.allocationRatio).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}%`;
-  }
-  return `¥ ${currency.format(Number(allocation.allocationAmount ?? 0))}`;
-}
-
-function allocationRelationLabel(value?: string) {
-  return ({ lead_lawyer: '主办律师', co_lawyer: '协办律师', legal_assistant: '律助' } as Record<string, string>)[value ?? ''] ?? value ?? '';
+  const ratio = allocation.allocationRatio == null ? '' : `${Number(allocation.allocationRatio)}%`;
+  const amount = allocation.allocationAmount == null ? '' : `¥ ${currency.format(allocation.allocationAmount)}`;
+  if (mode === 'amount' && ratio && amount) return `${ratio} / ${amount}`;
+  return ratio || amount;
 }
 
 async function openReceipt() {
@@ -258,7 +259,7 @@ async function openReceipt() {
   if (loading.value || !detail.value || failed.value) await load();
   if (failed.value || caseId !== props.caseId) return;
   if (!detail.value?.canSubmitReceipt) {
-    message.warning('当前无法提交收支申请');
+    message.warning('当前无法保存收支明细');
     return;
   }
   if (canViewFinancialTotals.value && remaining.value < 0.005) {
@@ -276,7 +277,7 @@ async function openFinanceTransaction(type: CaseFinanceTransactionType) {
     ? detail.value.canSubmitReceipt
     : (detail.value.canSubmitAdjustment ?? detail.value.canSubmitTransaction);
   if (!canSubmit) {
-    message.warning('当前无权提交收支申请');
+    message.warning('当前无权保存收支明细');
     return;
   }
   transactionModal.value?.openCreate(type);
@@ -287,24 +288,38 @@ async function handleTransactionSaved() {
   emit('changed');
 }
 
+async function deleteTransaction(recordValue: unknown) {
+  if (!isFinanceTransaction(recordValue)) return;
+  const record = recordValue;
+  if (deletingTransactionId.value || props.readOnly || !record.canDelete || !detail.value) return;
+  deletingTransactionId.value = record.id;
+  emit('busy', true);
+  try {
+    await deleteCaseFinanceTransaction({
+      caseId: props.caseId,
+      revision: detail.value.revision,
+      transactionId: record.id,
+    });
+    message.success('收支明细已删除');
+    await handleTransactionSaved();
+  } catch {
+    message.error('删除收支明细失败，请刷新后重试');
+  } finally {
+    deletingTransactionId.value = undefined;
+    emit('busy', false);
+  }
+}
+
 function formatAmount(value?: number) {
   return value === undefined || value === null ? '' : currency.format(Number(value));
 }
 
 function statusLabel(value?: string) {
-  return approvalLabels[value ?? ''] ?? value ?? '';
+  return saveStatusLabels[value ?? ''] ?? value ?? '';
 }
 
 function settlementLabel(value?: string) {
   return settlementLabels[value ?? ''] ?? value ?? '';
-}
-
-function canCompleteRefund(record: CaseFinanceTransaction) {
-  return !props.readOnly
-    && detail.value?.canCompleteTransaction === true
-    && (record.transactionType === 'refund' || record.transactionType === 'invoice_refund')
-    && record.approvalStatus === 'approved'
-    && record.settlementStatus === 'pending';
 }
 
 function openTransaction(record: CaseFinanceTransaction) {
@@ -319,6 +334,19 @@ function editInvoiceIssueInfo(invoice: CaseInvoiceRecord) {
   invoiceIssueDrawer.value?.open(invoice);
 }
 
+async function downloadInvoice(invoice: CaseInvoiceRecord) {
+  if (!invoice.canDownload || downloadingInvoiceId.value) return;
+  downloadingInvoiceId.value = invoice.id;
+  try {
+    await downloadFileFromBlob({
+      source: await downloadCaseInvoice(invoice.id),
+      fileName: invoice.invoiceFileName || '案件发票',
+    });
+  } finally {
+    downloadingInvoiceId.value = undefined;
+  }
+}
+
 function isFinanceTransaction(record: unknown): record is CaseFinanceTransaction {
   return typeof record === 'object' && record !== null && 'id' in record
     && 'transactionType' in record && 'transactionStatus' in record;
@@ -326,10 +354,6 @@ function isFinanceTransaction(record: unknown): record is CaseFinanceTransaction
 
 function openTransactionRecord(record: unknown) {
   if (isFinanceTransaction(record)) openTransaction(record);
-}
-
-function canCompleteRefundRecord(record: unknown) {
-  return isFinanceTransaction(record) && canCompleteRefund(record);
 }
 
 function editTransactionRecord(record: unknown) {
@@ -388,10 +412,10 @@ defineExpose({ openReceipt, load });
     </Alert>
 
     <Spin :spinning="loading">
-      <div v-if="summary && detail" class="finance-sections">
+      <div v-if="detail" class="finance-sections">
         <CaseDataSection id="finance-detail" title="财务详情"
-          :description="detail.canViewFinancialTotals === false ? '当前账号按本案协办律师或律助权限查看发票及本人分配。主办律师可在此查看收支明细。' : ''">
-          <div class="finance-summary-grid">
+          :description="detail.canViewFinancialTotals === false ? '可查看本案发票及本人的分配记录。' : ''">
+          <div v-if="summary" class="finance-summary-grid">
             <div class="finance-summary-card">
               <span>收费方式</span>
               <strong>{{ summary.feeMethod ? feeMethods[summary.feeMethod] || summary.feeMethod : '' }}</strong>
@@ -436,8 +460,11 @@ defineExpose({ openReceipt, load });
                 <div><span>开票时间</span><strong>{{ invoice.issuedAt?.replace('T', ' ') || '' }}</strong></div>
                 <div><span>发票金额</span><strong class="invoice-amount">¥ {{ currency.format(Number(invoice.invoiceAmount)) }}</strong></div>
                 <div class="invoice-action"><span>操作</span>
-                  <Button type="link" :disabled="failed || loading" @click="emit('view', { type: 'invoice', id: invoice.id })">查看</Button>
-                  <Button v-if="invoice.canEditIssueInfo" type="link" :disabled="failed || loading || readOnly" @click="editInvoiceIssueInfo(invoice)">维护开票信息</Button>
+                  <div class="invoice-action-links">
+                    <Button type="link" :disabled="failed || loading" @click="emit('view', { type: 'invoice', id: invoice.id })">查看</Button>
+                    <Button v-if="invoice.canDownload" type="link" :loading="downloadingInvoiceId === invoice.id" :disabled="failed || loading || !!downloadingInvoiceId" @click="downloadInvoice(invoice)">下载发票</Button>
+                    <Button v-if="invoice.canEditIssueInfo" type="link" :disabled="failed || loading || readOnly" @click="editInvoiceIssueInfo(invoice)">维护开票信息</Button>
+                  </div>
                 </div>
               </div>
               <div v-if="invoiceAllocations(invoice).length" class="invoice-allocation-wrap">
@@ -445,7 +472,7 @@ defineExpose({ openReceipt, load });
                   <thead><tr><th>分配主体</th><th>分配比例/金额</th><th>应付总额</th><th>应付预留款</th><th>已付预留款</th><th>状态</th><th v-if="detail.canCompleteReservePayment && !readOnly">操作</th></tr></thead>
                   <tbody>
                     <tr v-for="allocation in invoiceAllocations(invoice)" :key="allocation.id || allocation.subjectId">
-                      <td>{{ allocationRelationLabel(allocation.subjectType) }}{{ allocationRelationLabel(allocation.subjectType) ? '：' : '' }}{{ allocation.subjectName }}</td>
+                      <td><template v-if="allocation.subjectType">{{ invoiceAllocationRoles[allocation.subjectType] ?? allocation.subjectType }}：</template>{{ allocation.subjectName }}</td>
                       <td>{{ allocationShare(allocation, invoice.allocationMode) }}</td>
                       <td>¥ {{ currency.format(Number(allocation.payableTotal ?? 0)) }}</td>
                       <td class="reserve-amount">¥ {{ currency.format(Number(allocation.reservePayable ?? 0)) }}</td>
@@ -475,7 +502,10 @@ defineExpose({ openReceipt, load });
                   <template v-if="column.dataIndex">{{ transactionDisplayValue(String(column.dataIndex), record) }}</template>
                   <div v-else-if="column.key === 'action'" class="transaction-row-actions">
                     <Button v-if="!readOnly && record.canEdit" type="link" size="small" :disabled="failed || loading" @click="editTransactionRecord(record)">编辑</Button>
-                    <Button type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">{{ !readOnly && record.canReview ? '审核' : '查看' }}</Button>
+                    <Button type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">查看</Button>
+                    <Popconfirm v-if="!readOnly && record.canDelete" title="确认删除这条收支明细？" ok-text="删除" cancel-text="取消" :disabled="failed || loading || deletingTransactionId === record.id" @confirm="deleteTransaction(record)">
+                      <Button type="link" danger size="small" :loading="deletingTransactionId === record.id" :disabled="failed || loading || !!deletingTransactionId">删除</Button>
+                    </Popconfirm>
                   </div>
                 </template>
               </Table>
@@ -491,8 +521,10 @@ defineExpose({ openReceipt, load });
                   <template v-if="column.dataIndex">{{ transactionDisplayValue(String(column.dataIndex), record) }}</template>
                   <div v-else-if="column.key === 'action'" class="transaction-row-actions">
                     <Button v-if="!readOnly && record.canEdit" type="link" size="small" :disabled="failed || loading" @click="editTransactionRecord(record)">编辑</Button>
-                    <Button v-if="canCompleteRefundRecord(record)" type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">登记退款</Button>
-                    <Button v-else type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">{{ !readOnly && record.canReview ? '审核' : '查看' }}</Button>
+                    <Button type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">查看</Button>
+                    <Popconfirm v-if="!readOnly && record.canDelete" title="确认删除这条收支明细？" ok-text="删除" cancel-text="取消" :disabled="failed || loading || deletingTransactionId === record.id" @confirm="deleteTransaction(record)">
+                      <Button type="link" danger size="small" :loading="deletingTransactionId === record.id" :disabled="failed || loading || !!deletingTransactionId">删除</Button>
+                    </Popconfirm>
                   </div>
                 </template>
               </Table>
@@ -509,7 +541,10 @@ defineExpose({ openReceipt, load });
                   <template v-if="column.dataIndex">{{ transactionDisplayValue(String(column.dataIndex), record) }}</template>
                   <div v-else-if="column.key === 'action'" class="transaction-row-actions">
                     <Button v-if="!readOnly && record.canEdit" type="link" size="small" :disabled="failed || loading" @click="editTransactionRecord(record)">编辑</Button>
-                    <Button type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">{{ !readOnly && record.canReview ? '审核' : '查看' }}</Button>
+                    <Button type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">查看</Button>
+                    <Popconfirm v-if="!readOnly && record.canDelete" title="确认删除这条收支明细？" ok-text="删除" cancel-text="取消" :disabled="failed || loading || deletingTransactionId === record.id" @confirm="deleteTransaction(record)">
+                      <Button type="link" danger size="small" :loading="deletingTransactionId === record.id" :disabled="failed || loading || !!deletingTransactionId">删除</Button>
+                    </Popconfirm>
                   </div>
                 </template>
               </Table>
@@ -526,8 +561,10 @@ defineExpose({ openReceipt, load });
                   <template v-if="column.dataIndex">{{ transactionDisplayValue(String(column.dataIndex), record) }}</template>
                   <div v-else-if="column.key === 'action'" class="transaction-row-actions">
                     <Button v-if="!readOnly && record.canEdit" type="link" size="small" :disabled="failed || loading" @click="editTransactionRecord(record)">编辑</Button>
-                    <Button v-if="canCompleteRefundRecord(record)" type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">登记退款</Button>
-                    <Button v-else type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">{{ !readOnly && record.canReview ? '审核' : '查看' }}</Button>
+                    <Button type="link" size="small" :disabled="failed || loading" @click="openTransactionRecord(record)">查看</Button>
+                    <Popconfirm v-if="!readOnly && record.canDelete" title="确认删除这条收支明细？" ok-text="删除" cancel-text="取消" :disabled="failed || loading || deletingTransactionId === record.id" @confirm="deleteTransaction(record)">
+                      <Button type="link" danger size="small" :loading="deletingTransactionId === record.id" :disabled="failed || loading || !!deletingTransactionId">删除</Button>
+                    </Popconfirm>
                   </div>
                 </template>
               </Table>
@@ -576,7 +613,7 @@ defineExpose({ openReceipt, load });
 .transaction-row-actions { display: flex; justify-content: center; gap: 4px; }
 .reserve-form { padding-top: 12px; }
 .invoice-list { display: grid; gap: 16px; }
-.invoice-card { min-width: 0; padding: 16px; border: 1px solid hsl(var(--border)); background: hsl(var(--background)); }
+.invoice-card { container-type: inline-size; min-width: 0; padding: 16px; border: 1px solid hsl(var(--border)); background: hsl(var(--background)); }
 .invoice-card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; padding-bottom: 12px; border-bottom: 1px solid hsl(var(--border)); }
 .invoice-total { display: flex; flex-wrap: wrap; gap: 18px; color: hsl(var(--muted-foreground)); }
 .invoice-total b { color: #22c55e; }
@@ -584,9 +621,9 @@ defineExpose({ openReceipt, load });
 .invoice-title-info, .invoice-meta > div { display: grid; min-width: 0; gap: 6px; }
 .invoice-title-info span, .invoice-meta span { color: hsl(var(--muted-foreground)); font-size: 12px; }
 .invoice-title-info strong, .invoice-meta strong { overflow-wrap: anywhere; font-weight: 500; }
-.invoice-meta { display: grid; grid-template-columns: repeat(8, minmax(90px, 1fr)); gap: 12px; padding-bottom: 16px; }
-.invoice-meta .invoice-action { display: flex; flex-direction: column; align-items: flex-start; }
-.invoice-action .ant-btn { padding: 0; }
+.invoice-meta { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.9fr) minmax(0, 1.3fr) max-content; gap: 12px; padding-bottom: 16px; }
+.invoice-action-links { display: flex; align-items: center; gap: 10px; overflow-x: auto; }
+.invoice-action-links .ant-btn { flex: none; padding: 0; white-space: nowrap; }
 .invoice-amount, .reserve-amount { color: #ff4d4f; }
 .invoice-allocation-wrap { overflow-x: auto; }
 .invoice-allocation-table { width: 100%; min-width: 760px; border-collapse: collapse; }
@@ -595,12 +632,17 @@ defineExpose({ openReceipt, load });
 .invoice-tax-note { margin: 14px 0 0; color: #ff7875; font-size: 12px; }
 .finance-empty { padding: 32px; color: hsl(var(--muted-foreground)); text-align: center; }
 @media (max-width: 1200px) { .finance-summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 900px) { .invoice-meta { grid-template-columns: repeat(3, minmax(90px, 1fr)); } }
+@container (max-width: 760px) {
+  .invoice-meta { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .invoice-action { grid-column: 1 / -1; }
+}
+@container (max-width: 480px) {
+  .invoice-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 600px) {
   .finance-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .finance-summary-card { min-height: 88px; padding: 10px 6px; }
   .finance-summary-card strong { font-size: 16px; }
-  .invoice-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .invoice-card { padding: 12px; }
 }
 </style>

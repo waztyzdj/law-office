@@ -6,6 +6,7 @@ import java.util.List;
 import java.time.LocalDate;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import static com.lawoffice.casefile.constant.CaseRules.MAX_MEMBERS;
 
 /** 案件业务接口入参，租户、案件状态和快照均由服务端确定。 */
 public final class CaseRequest {
@@ -59,12 +60,12 @@ public final class CaseRequest {
                         @NotBlank @Size(max=200) String partyName, @Size(max=32) String idType,
                         @Size(max=256) String idNo, @Size(max=64) String unifiedSocialCreditCode) {}
     public record Members(@NotBlank @Size(max=64) String id, @NotNull @PositiveOrZero Long revision,
-                          @NotEmpty @Size(max=200) List<@NotNull @Valid Member> members) {}
+                          @NotEmpty @Size(max=MAX_MEMBERS) List<@NotNull @Valid Member> members) {}
     public record Draft(@Size(max=64) String id, @PositiveOrZero Long revision, @NotBlank @Size(max=32) String caseType,
                         @Size(max=200) String caseTitle, @NotBlank @Size(max=16) String sourceType,
                         @Size(max=64) String sourceDepartId, @Size(max=64) String marketDepartId, @Size(max=64) String causeId, @Size(max=40) String criminalType,
                         @Size(max=64) String projectTypeId, @Size(max=30) String projectName, @Size(max=1000) String remark,
-                        @NotNull @Size(max=200) List<@NotNull @Valid Member> members,
+                        @NotNull @Size(max=MAX_MEMBERS) List<@NotNull @Valid Member> members,
                         @NotNull @Size(max=1000) List<@NotNull @Valid Party> parties,
                         @Pattern(regexp="won|bidding|lost") String bidStatus,Boolean internalProject) {
         public Draft(String id,Long revision,String caseType,String caseTitle,String sourceType,

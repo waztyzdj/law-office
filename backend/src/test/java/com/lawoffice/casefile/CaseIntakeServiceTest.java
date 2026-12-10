@@ -19,6 +19,7 @@ import com.lawoffice.casefile.mapper.CaseRecordMapper;
 import com.lawoffice.casefile.req.CaseIntakeRequest;
 import com.lawoffice.casefile.service.ICaseAccessService;
 import com.lawoffice.casefile.service.ICaseRelations;
+import com.lawoffice.casefile.service.ICaseReviewAccessService;
 import com.lawoffice.casefile.service.impl.CaseIntakeServiceImpl;
 import com.lawoffice.framework.dto.RequestContext;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -49,10 +50,11 @@ class CaseIntakeServiceTest {
     private final CaseChangeRecordMapper changes = mock(CaseChangeRecordMapper.class);
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final ICaseReviewAccessService operators = mock(ICaseReviewAccessService.class);
     private final RequestContext context = RequestContext.builder()
             .tenantId("tenant-a").userId("lawyer-a").username("lawyer-a").build();
     private final CaseIntakeServiceImpl service = new CaseIntakeServiceImpl(
-            access, relations, records, infos, clients, fees, changes, jdbc, json);
+            access, relations, records, infos, clients, fees, changes, jdbc, json, operators);
     private CaseRecord draft;
 
     @BeforeEach
@@ -183,6 +185,7 @@ class CaseIntakeServiceTest {
             savedFee.set(call.getArgument(0)); return 1;
         });
 
+        when(operators.operatorName(context)).thenReturn("王律师");
         var result = service.save(validRequest(), context);
 
         assertEquals("case-a", savedInfo.get().getCaseId());
@@ -215,6 +218,8 @@ class CaseIntakeServiceTest {
         ArgumentCaptor<CaseChangeRecord> audit = ArgumentCaptor.forClass(CaseChangeRecord.class);
         verify(changes).insert(audit.capture());
         assertEquals("intake_save", audit.getValue().getOperationType());
+        assertEquals("王律师", audit.getValue().getOperatorName());
+        assertEquals(context.getUserId(), audit.getValue().getOperatorUserId());
         assertEquals("tenant-a", audit.getValue().getTenantId());
         assertEquals("case-a", audit.getValue().getCaseId());
         String snapshots = audit.getValue().getBeforeSnapshotJson() + audit.getValue().getAfterSnapshotJson();
