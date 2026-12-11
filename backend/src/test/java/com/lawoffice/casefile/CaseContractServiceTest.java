@@ -18,6 +18,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -43,7 +44,7 @@ class CaseContractServiceTest {
     private final CaseContractServiceImpl service=new CaseContractServiceImpl(access,reviewAccess,files,notifications,records,contracts,stages,actions,users,numbers);
     private final RequestContext context=RequestContext.builder().tenantId("tenant-a").userId("handler-a").username("handler-a").build();
     private final CaseRecord row=new CaseRecord();
-    private final MockMultipartFile file=new MockMultipartFile("file","contract.pdf","application/pdf",new byte[]{1,2,3});
+    private final MockMultipartFile file=new MockMultipartFile("file","contract.pdf","application/pdf","%PDF-1.7\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -59,7 +60,7 @@ class CaseContractServiceTest {
         when(reviewAccess.operatorName(context)).thenReturn("办理人甲");
         var permission=new Permission();permission.setPerms(CaseRules.EDIT);
         when(users.getUserPermissionsInCurrentTenant("handler-a")).thenReturn(List.of(permission));
-        var uploaded=new FileUploadVO();uploaded.setFileId("file-a");uploaded.setRelationId("relation-a");uploaded.setFileName("contract.pdf");
+        var uploaded=new FileUploadVO();uploaded.setFileId("file-a");uploaded.setRelationId("relation-a");uploaded.setFileName("contract.pdf");uploaded.setFileType("pdf");
         when(files.uploadFile(eq("handler-a"),any(),any())).thenReturn(uploaded);
         when(files.listFilesByBiz("case","case-a")).thenReturn(List.of(uploaded));
         when(numbers.allocateFileNumber(row,"contract")).thenReturn("HTN2611001001");
@@ -68,25 +69,32 @@ class CaseContractServiceTest {
     }
 
     @Test
-    void shouldSavePreliminaryAsDraftWithoutCreatingAReviewOrNotification() {
-        service.upload(uploadRequest("preliminary"),file,context);
-        var order=inOrder(numbers,files);
-        order.verify(numbers).allocateFileNumber(row,"contract");
-        order.verify(files).uploadFile(eq("handler-a"),eq(file),any());
-
-        verify(stages,never()).insert(any(CaseStageInstance.class));
-        verifyNoInteractions(notifications);
-        var contract=ArgumentCaptor.forClass(CaseContract.class);verify(contracts).insert(contract.capture());
-        assertEquals("relation-a",contract.getValue().getFileRelationId());assertEquals("preliminary",contract.getValue().getContractType());
-        assertEquals("draft",contract.getValue().getContractStatus());assertEquals(1,contract.getValue().getContractVersion());
-        assertEquals(CaseRules.INTAKE_APPROVED,row.getCaseStatus());assertEquals(8L,row.getRevision());
+    @SuppressWarnings("unchecked")
+    void shouldRejectContractNumberExhaustionBeforeUploadingOrReplacingHistory() {
+        row.setCaseStatus(CaseRules.CONTRACT_PENDING);
+        when(reviewAccess.isRiskManager(context)).thenReturn(true);
+        when(stages.selectOne(any(Wrapper.class))).thenReturn(pendingStage());
+        when(numbers.allocateFileNumber(row,"contract")).thenThrow(new IllegalArgumentException("满号"));
+        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("formal"),file,context));
+        verifyNoInteractions(files,contracts,notifications);
     }
 
-    @Test
-    void shouldRejectContractNumberExhaustionBeforeUploadingOrReplacingHistory() {
-        when(numbers.allocateFileNumber(row,"contract")).thenThrow(new IllegalArgumentException("满号"));
-        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
-        verifyNoInteractions(files,contracts,notifications);
+    @ParameterizedTest
+    @CsvSource({
+            "contract.docx,application/pdf,%PDF-1.7",
+            "contract.pdf,application/msword,%PDF-1.7",
+            "contract.pdf,application/pdf,plain-text"
+    })
+    @SuppressWarnings("unchecked")
+    void shouldRejectInvalidFormalPdfBeforeStoringIt(String name,String mime,String content) {
+        row.setCaseStatus(CaseRules.CONTRACT_PENDING);
+        when(reviewAccess.isRiskManager(context)).thenReturn(true);
+        when(stages.selectOne(any(Wrapper.class))).thenReturn(pendingStage());
+        var invalid=new MockMultipartFile("file",name,mime,content.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+
+        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("formal"),invalid,context));
+
+        verifyNoInteractions(files,numbers,contracts,notifications);
     }
 
     @Test
@@ -101,51 +109,20 @@ class CaseContractServiceTest {
         assertEquals("HTN2611001007",service.detail("case-a",context).getFormalContracts().get(0).getFileNo());
     }
 
-    @Test
-    @SuppressWarnings("unchecked")
-    void shouldRejectReplacingPreliminaryAfterTheReviewHasBeenSubmitted() {
-        row.setCaseStatus(CaseRules.CONTRACT_PENDING);
+    @ParameterizedTest
+    @ValueSource(strings={"intake_approved","contract_pending","contract_rejected"})
+    void shouldRejectPreliminaryUploadsEvenForRiskManagers(String status) {
+        row.setCaseStatus(status);
+        when(reviewAccess.isRiskManager(context)).thenReturn(true);
         assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
-        verifyNoInteractions(files,stages,contracts,notifications);
+        verifyNoInteractions(files,contracts,numbers,notifications);
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings={"intake_approved","contract_rejected"})
     @SuppressWarnings("unchecked")
-    void shouldReplaceOnlyTheUnsubmittedDraftAndUnbindItsOldRelation() {
-        var old=draftContract();old.setFileRelationId("relation-a");
-        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(old));
-
-        service.upload(uploadRequest("preliminary"),file,context);
-
-        verify(files).unbindFile("handler-a","relation-a");
-        assertEquals(1,old.getDeleteFlag());verify(contracts).updateById(old);
-        var query=ArgumentCaptor.forClass(Wrapper.class);verify(contracts,atLeastOnce()).selectList(query.capture());
-        assertTrue(query.getAllValues().stream().anyMatch(wrapper -> wrapper.getSqlSegment().contains("stage_instance_id IS NOT NULL")));
-        verifyNoInteractions(notifications);
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void shouldCreateTheSharedReviewOnlyWhenTheDraftIsManuallySubmitted() {
-        var draft=draftContract();when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(draft));
-
-        var result=service.submit(new CaseContractRequest.Submit("case-a",7L),context);
-
-        assertEquals("pending",draft.getContractStatus());assertEquals(CaseRules.CONTRACT_PENDING,row.getCaseStatus());
-        var stage=ArgumentCaptor.forClass(CaseStageInstance.class);verify(stages).insert(stage.capture());
-        assertEquals("contract",stage.getValue().getStageCode());assertEquals(1,stage.getValue().getAttemptNo());
-        verify(notifications).sendContract(row,stage.getValue(),context);
-        var action=ArgumentCaptor.forClass(CaseBusinessAction.class);verify(actions).insert(action.capture());
-        assertEquals("contract_submit",action.getValue().getActionCode());assertEquals(draft.getId(),action.getValue().getRelatedId());
-        assertEquals(stage.getValue().getId(),action.getValue().getStageInstanceId());
-        assertFalse(result.isCanUploadPreliminary());assertFalse(result.isCanSubmit());
-        assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit("case-a",8L),context));
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void shouldAllowManualSubmissionWithoutAnActiveDraft() {
-        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of());
+    void shouldAllowManualSubmissionWithoutAnActiveDraft(String status) {
+        row.setCaseStatus(status);
 
         var result = service.submit(new CaseContractRequest.Submit("case-a",7L),context);
 
@@ -166,22 +143,12 @@ class CaseContractServiceTest {
     }
 
     @Test
-    void shouldRequireRelatedHandlersForPreliminaryUpload() {
-        doThrow(new IllegalArgumentException("仅办理人员")).when(access).requireHandler(row,context);
-        doThrow(new IllegalArgumentException("仅管理员")).when(access).requireAdministrator(context);
+    void shouldRequireLeadLawyerForContractResubmission() {
+        row.setCaseStatus(CaseRules.CONTRACT_REJECTED);
+        doThrow(new IllegalArgumentException("仅主办律师")).when(access).requireHandler(row,context);
 
-        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
+        assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit("case-a",7L),context));
 
-        verifyNoInteractions(files,contracts,stages,notifications);
-    }
-
-    @Test
-    void shouldNotAllowTenantAdministratorsToUploadPreliminary() {
-        doThrow(new IllegalArgumentException("非本案办理人员")).when(access).requireHandler(row,context);
-
-        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
-
-        verify(access,never()).requireAdministrator(context);
         verifyNoInteractions(files,contracts,stages,notifications);
     }
 
@@ -189,22 +156,22 @@ class CaseContractServiceTest {
     void shouldRequireCaseEditPermissionEvenForRelatedHandlers() {
         var view=new Permission();view.setPerms(CaseRules.VIEW);
         when(users.getUserPermissionsInCurrentTenant("handler-a")).thenReturn(List.of(view));
-        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
         assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit("case-a",7L),context));
         verifyNoInteractions(files,contracts,stages,notifications);
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void shouldReplaceAllCurrentFormalFilesWithoutReplacingPreliminaryOrCreatingAnotherReview() {
+    void shouldReplaceAllCurrentFormalFilesWithoutCreatingAnotherReview() {
         row.setCaseStatus(CaseRules.CONTRACT_PENDING);when(reviewAccess.isRiskManager(context)).thenReturn(true);
         var pending=pendingStage();when(stages.selectOne(any(Wrapper.class))).thenReturn(pending);
-        var first=draftContract();first.setId("formal-a");first.setContractType("formal");first.setFileRelationId("old-relation-a");
-        var second=draftContract();second.setId("formal-b");second.setContractType("formal");second.setFileRelationId("old-relation-b");
-        var preliminary=draftContract();
+        var first=formalContract();first.setId("formal-a");first.setFileRelationId("old-relation-a");
+        var second=formalContract();second.setId("formal-b");second.setFileRelationId("old-relation-b");
+        var historic=new CaseContract();historic.setId("legacy");historic.setContractType("preliminary");
+        historic.setFileRelationId("legacy-relation");
         var action=new CaseBusinessAction();action.setRelatedId(first.getId());
         when(actions.selectList(any(Wrapper.class))).thenReturn(List.of(action));
-        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(first,second,preliminary));
+        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(first,second,historic));
         var firstFile=new FileUploadVO();firstFile.setRelationId(first.getFileRelationId());
         var secondFile=new FileUploadVO();secondFile.setRelationId(second.getFileRelationId());
         when(files.listFilesByBiz("case","case-a")).thenReturn(List.of(firstFile,secondFile));
@@ -212,9 +179,10 @@ class CaseContractServiceTest {
         service.upload(uploadRequest("formal"),file,context);
 
         verify(files).unbindFile("handler-a","old-relation-a");verify(files).unbindFile("handler-a","old-relation-b");
-        verify(files,never()).unbindFile("handler-a","relation-a");
-        assertEquals(1,first.getDeleteFlag());assertEquals(1,second.getDeleteFlag());assertNull(preliminary.getDeleteFlag());
-        verify(contracts,never()).updateById(preliminary);verify(stages,never()).insert(any(CaseStageInstance.class));
+        verify(contracts,never()).updateById(historic);
+        verify(files,never()).unbindFile("handler-a","legacy-relation");
+        assertEquals(1,first.getDeleteFlag());assertEquals(1,second.getDeleteFlag());
+        verify(stages,never()).insert(any(CaseStageInstance.class));
         verifyNoInteractions(notifications);
         var query=ArgumentCaptor.forClass(Wrapper.class);verify(actions,atLeastOnce()).selectList(query.capture());
         assertTrue(query.getAllValues().stream().allMatch(wrapper -> wrapper.getSqlSegment().contains("stage_instance_id")));
@@ -225,23 +193,16 @@ class CaseContractServiceTest {
     void shouldAllowRiskReviewToBeRejectedWithoutAFormalFileAndRetainItsHistory() {
         row.setCaseStatus(CaseRules.CONTRACT_PENDING);when(reviewAccess.isRiskManager(context)).thenReturn(true);
         var pending=pendingStage();when(stages.selectOne(any(Wrapper.class))).thenReturn(pending);
-        var preliminary=draftContract();preliminary.setContractStatus("pending");preliminary.setRequiredFlag(1);
-        var action=new CaseBusinessAction();action.setRelatedId(preliminary.getId());
-        when(actions.selectList(any(Wrapper.class))).thenReturn(List.of(action));
-        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(preliminary));
         var before=service.detail("case-a",context);
         assertTrue(before.isCanReject());assertFalse(before.isCanApprove());
 
         var detail=service.reject(new CaseContractRequest.Reject("case-a",7L,"  请补全条款  "),context);
 
-        assertEquals("rejected",preliminary.getContractStatus());assertEquals(0,preliminary.getRequiredFlag());
-        assertEquals("handler-a",preliminary.getReviewUserId());assertEquals("请补全条款",preliminary.getReviewComment());
-        assertNotNull(preliminary.getReviewedAt());assertEquals(0,preliminary.getDeleteFlag());
         assertEquals("rejected",pending.getStageStatus());assertEquals("handler-a",pending.getReviewerUserId());
         assertEquals("办理人甲",pending.getReviewerName());assertEquals("请补全条款",pending.getReviewComment());
         assertEquals(1L,pending.getRevision());assertNotNull(pending.getReviewedAt());
         assertEquals(CaseRules.CONTRACT_REJECTED,row.getCaseStatus());assertEquals("contract",row.getCurrentStage());assertEquals(8L,row.getRevision());
-        assertFalse(detail.isCanReject());assertFalse(detail.isCanApprove());assertTrue(detail.isCanUploadPreliminary());
+        assertFalse(detail.isCanReject());assertFalse(detail.isCanApprove());
         verify(notifications).complete(pending,context);verify(notifications,never()).sendContract(any(),any(),any());
         verify(files,never()).unbindFile(anyString(),anyString());
         var recorded=ArgumentCaptor.forClass(CaseBusinessAction.class);verify(actions).insert(recorded.capture());
@@ -308,15 +269,20 @@ class CaseContractServiceTest {
         CaseStageInstance pending=pendingStage();when(stages.selectOne(any(Wrapper.class))).thenReturn(pending);
         var action=new CaseBusinessAction();action.setRelatedId("contract-a");when(actions.selectList(any(Wrapper.class))).thenReturn(List.of(action));
         var contract=new CaseContract();contract.setId("contract-a");contract.setContractType("formal");contract.setFileRelationId("relation-a");
-        var preliminary=new CaseContract();preliminary.setId("contract-b");preliminary.setContractType("preliminary");preliminary.setFileRelationId("relation-a");
-        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(contract,preliminary));
+        when(contracts.selectList(any(Wrapper.class))).thenReturn(List.of(contract));
 
+        var oldFile=new FileUploadVO();oldFile.setFileName("old.doc");oldFile.setRelationId("relation-a");
+        var pdfFile=new FileUploadVO();pdfFile.setFileName("contract.PDF");pdfFile.setRelationId("relation-a");
+        when(files.listFilesByBiz("case","case-a")).thenReturn(List.of(oldFile));
+        assertFalse(service.detail("case-a",context).isCanApprove());
+        assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve("case-a",7L,null),context));
+        when(files.listFilesByBiz("case","case-a")).thenReturn(List.of(pdfFile));
         var detail=service.approve(new CaseContractRequest.Approve("case-a",7L,"盖章确认"),context);
 
         assertEquals("effective",contract.getContractStatus());assertNotNull(contract.getEffectiveAt());
         assertEquals("approved",pending.getStageStatus());assertEquals("handler-a",pending.getReviewerUserId());
         assertEquals(CaseRules.CONTRACT_EFFECTIVE,row.getCaseStatus());assertEquals("closing",row.getCurrentStage());
-        assertFalse(detail.isCanApprove());assertFalse(detail.isCanUploadFormal());assertFalse(detail.isCanUploadPreliminary());
+        assertFalse(detail.isCanApprove());assertFalse(detail.isCanUploadFormal());
         verify(notifications).complete(pending,context);
         assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve("case-a",8L,null),context));
     }
@@ -324,7 +290,7 @@ class CaseContractServiceTest {
     @Test
     void shouldCheckVersionBeforeAnyStorageOrWorkflowChange() {
         doThrow(new IllegalArgumentException("案件已更新")).when(access).require("case-a",context,true,7L);
-        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("preliminary"),file,context));
+        assertThrows(IllegalArgumentException.class,() -> service.upload(uploadRequest("formal"),file,context));
         assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit("case-a",7L),context));
         assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve("case-a",7L,null),context));
         assertThrows(IllegalArgumentException.class,() -> service.reject(new CaseContractRequest.Reject("case-a",7L,"补充条款"),context));
@@ -335,8 +301,8 @@ class CaseContractServiceTest {
     void shouldReturnNoContractCapabilitiesForVisibleDraftCases() {
         row.setCaseStatus(CaseRules.DRAFT);
         var detail=service.detail("case-a",context);
-        assertFalse(detail.isCanUploadPreliminary());assertFalse(detail.isCanUploadFormal());assertFalse(detail.isCanApprove());assertFalse(detail.isCanReject());
-        assertTrue(detail.getPreliminaryContracts().isEmpty());assertTrue(detail.getFormalContracts().isEmpty());
+        assertFalse(detail.isCanUploadFormal());assertFalse(detail.isCanApprove());assertFalse(detail.isCanReject());
+        assertTrue(detail.getFormalContracts().isEmpty());
     }
 
     private CaseStageInstance pendingStage() {
@@ -344,9 +310,9 @@ class CaseContractServiceTest {
         stage.setStageCode("contract");stage.setStageStatus("pending");stage.setAttemptNo(1);stage.setRevision(0L);return stage;
     }
 
-    private CaseContract draftContract() {
-        var contract=new CaseContract();contract.setId("draft-a");contract.setTenantId("tenant-a");contract.setCaseId("case-a");
-        contract.setContractType("preliminary");contract.setContractStatus("draft");contract.setFileRelationId("relation-a");return contract;
+    private CaseContract formalContract() {
+        var contract=new CaseContract();contract.setId("formal-a");contract.setTenantId("tenant-a");contract.setCaseId("case-a");
+        contract.setContractType("formal");contract.setContractStatus("pending");contract.setFileRelationId("relation-a");return contract;
     }
 
     private CaseContractRequest.Upload uploadRequest(String type) {

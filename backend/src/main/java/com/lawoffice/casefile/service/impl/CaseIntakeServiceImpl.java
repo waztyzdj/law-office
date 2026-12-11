@@ -115,7 +115,7 @@ public class CaseIntakeServiceImpl implements ICaseIntakeService {
                 .eq(CaseIntakeFee::getTenantId,row.getTenantId()).eq(CaseIntakeFee::getCaseId,row.getId())
                 .eq(CaseIntakeFee::getDeleteFlag,0));
         if (info==null || client==null || fee==null) {
-            throw new IllegalArgumentException("请先保存完整收案资料，再提交成案审核");
+            throw new IllegalArgumentException("请先保存完整收案资料，再提交风控审核");
         }
         validateRequest(new CaseIntakeRequest.Save(row.getId(),row.getRevision(),
                 new CaseIntakeRequest.CaseInfo(readStages(info.getLitigationStagesJson()),info.getLegalAid(),

@@ -5,17 +5,16 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.lawoffice.casefile.constant.CaseRules;
 import com.lawoffice.casefile.entity.CaseBusinessAction;
-import com.lawoffice.casefile.entity.CaseContract;
 import com.lawoffice.casefile.entity.CaseRecord;
 import com.lawoffice.casefile.entity.CaseOpinion;
 import com.lawoffice.casefile.entity.CaseStageInstance;
 import com.lawoffice.casefile.mapper.CaseBusinessActionMapper;
-import com.lawoffice.casefile.mapper.CaseContractMapper;
 import com.lawoffice.casefile.mapper.CaseRecordMapper;
 import com.lawoffice.casefile.mapper.CaseOpinionMapper;
 import com.lawoffice.casefile.mapper.CaseStageInstanceMapper;
 import com.lawoffice.casefile.req.CaseLifecycleRequest;
 import com.lawoffice.casefile.service.ICaseAccessService;
+import com.lawoffice.casefile.service.ICaseContractService;
 import com.lawoffice.casefile.service.ICaseIntakeService;
 import com.lawoffice.casefile.service.ICaseFileService;
 import com.lawoffice.casefile.service.ICaseLifecycleService;
@@ -52,7 +51,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
     private final CaseRecordMapper records;
     private final CaseStageInstanceMapper stages;
     private final CaseBusinessActionMapper actions;
-    private final CaseContractMapper contracts;
+    private final ICaseContractService contracts;
     private final JdbcTemplate jdbc;
     private final CaseOpinionMapper opinions;
     private final ICaseReviewAccessService reviewAccess;
@@ -130,28 +129,27 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         if (CaseRules.ACTION_ARCHIVE_SUBMIT.equals(actionCode)) {
             stage=createArchiveStage(row,context);
             actionStatus="completed";
-            applySubmission(row,actionCode);
+            row.setCaseStatus(CaseRules.ARCHIVED);
+            row.setCurrentStage(CaseRules.STAGE_ARCHIVE);
             saveArchiveRecord(row,stage,context);
-        } else if (CaseRules.ACTION_INTAKE_SUBMIT.equals(actionCode)
-                || CaseRules.ACTION_CONTRACT_SUBMIT.equals(actionCode)
-                || CaseRules.ACTION_CLOSURE_SUBMIT.equals(actionCode)) {
-            String stageCode = stageForSubmission(actionCode);
-            stage = createPendingStage(row, stageCode, context);
-            actionStatus = "submitted";
-            applySubmission(row, actionCode);
-            if (CaseRules.ACTION_INTAKE_SUBMIT.equals(actionCode)) notifications.send(row,stage,context);
-            if (CaseRules.ACTION_CLOSURE_SUBMIT.equals(actionCode)) {
-                notifications.send(row,stage,context);
-                saveClosureApplication(row,stage,context);
-            }
+        } else if (CaseRules.ACTION_INTAKE_SUBMIT.equals(actionCode)) {
+            // 办理人交齐资料即完成成案，实际风控审核归属于随后开启的合同阶段。
+            stage=createStage(row,CaseRules.STAGE_INTAKE,"approved",context,"收案资料已提交风控，成案阶段完成");
+            actionStatus="completed";
+            if (row.getReceiveDate()==null) row.setReceiveDate(LocalDate.now(ZoneId.of("Asia/Shanghai")));
+        } else if (CaseRules.ACTION_CLOSURE_SUBMIT.equals(actionCode)) {
+            stage=createStage(row,CaseRules.STAGE_CLOSING,"pending",context,null);
+            actionStatus="submitted";
+            row.setCaseStatus(CaseRules.CLOSE_RISK_PENDING);
+            row.setCurrentStage(CaseRules.STAGE_CLOSING);
+            notifications.send(row,stage,context);
+            saveClosureApplication(row,stage,context);
         } else if (CaseRules.ACTION_INTAKE_WITHDRAW.equals(actionCode)
-                || CaseRules.ACTION_CONTRACT_WITHDRAW.equals(actionCode)
                 || CaseRules.ACTION_CLOSURE_WITHDRAW.equals(actionCode)) {
             stage = withdrawLatestStage(row, stageForWithdrawal(actionCode), context);
             actionStatus = "withdrawn";
             applyWithdrawal(row, actionCode);
-            if (CaseRules.ACTION_INTAKE_WITHDRAW.equals(actionCode)
-                    || CaseRules.ACTION_CLOSURE_WITHDRAW.equals(actionCode)) notifications.complete(stage,context);
+            notifications.complete(stage,context);
             if (CaseRules.ACTION_CLOSURE_WITHDRAW.equals(actionCode)) {
                 jdbc.update("UPDATE case_close_application SET close_status='withdrawn',revision=revision+1,"
                         + "update_by=?,update_time=? WHERE tenant_id=? AND case_id=? AND stage_instance_id=? AND delete_flag=0",
@@ -163,6 +161,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         }
 
         saveAction(row, stage, request, context, actionStatus);
+        if (CaseRules.ACTION_INTAKE_SUBMIT.equals(actionCode)) contracts.startReview(row,context);
         updateCase(row, context);
         return buildDetail(row, context);
     }
@@ -198,6 +197,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         saveAction(row,stage,new CaseLifecycleRequest.Action(row.getId(),row.getRevision(),actionCode,
                 null,null,null,comment),context,approved ? "approved" : "rejected");
         notifications.complete(stage,context);
+        if (approved) contracts.startReview(row,context);
         updateCase(row,context);
         return buildDetail(row,context);
     }
@@ -389,12 +389,8 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
             codes.add(CaseRules.ACTION_CONTRACT_APPLY);
             codes.add(CaseRules.ACTION_LETTER_APPLY);
             codes.add(CaseRules.ACTION_CLOSURE_APPLY);
-            if (CaseRules.INTAKE_APPROVED.equals(status) || CaseRules.CONTRACT_REJECTED.equals(status)) {
-                codes.add(CaseRules.ACTION_CONTRACT_SUBMIT);
-            }
             codes.add(CaseRules.ACTION_CASE_EXPORT);
         } else if (CaseRules.CONTRACT_PENDING.equals(status)) {
-            codes.add(CaseRules.ACTION_CONTRACT_WITHDRAW);
             codes.add(CaseRules.ACTION_CASE_EXPORT);
         } else if (CaseRules.CLOSE_RISK_PENDING.equals(status)
                 || CaseRules.CLOSE_FINANCE_PENDING.equals(status)) {
@@ -419,8 +415,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         } else if (CaseRules.ARCHIVED.equals(status)) {
             codes.add(CaseRules.ACTION_CASE_EXPORT);
         }
-        codes.removeAll(List.of(CaseRules.ACTION_CONTRACT_SUBMIT,CaseRules.ACTION_CONTRACT_WITHDRAW,
-                CaseRules.ACTION_CONTRACT_APPLY));
+        codes.remove(CaseRules.ACTION_CONTRACT_APPLY);
         if (isContractStageStatus(status)) {
             codes.removeAll(List.of(CaseRules.ACTION_CONTRACT_APPLY,CaseRules.ACTION_LETTER_APPLY,CaseRules.ACTION_CLOSURE_APPLY));
         }
@@ -478,18 +473,6 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
             intake.requireReadyForSubmission(row);
         } else if (CaseRules.ACTION_INTAKE_WITHDRAW.equals(actionCode)) {
             requireStatus(status, CaseRules.REVIEW, "仅成案审核中的案件可以撤销");
-        } else if (CaseRules.ACTION_CONTRACT_SUBMIT.equals(actionCode)) {
-            if (!(CaseRules.INTAKE_APPROVED.equals(status) || CaseRules.CONTRACT_REJECTED.equals(status))) {
-                throw new IllegalArgumentException("案件当前不能提交合同审核");
-            }
-            if (contracts.selectCount(new LambdaQueryWrapper<CaseContract>()
-                    .eq(CaseContract::getTenantId, row.getTenantId())
-                    .eq(CaseContract::getCaseId, row.getId())
-                    .eq(CaseContract::getDeleteFlag, 0)) == 0) {
-                throw new IllegalArgumentException("请至少保存一份合同后再提交");
-            }
-        } else if (CaseRules.ACTION_CONTRACT_WITHDRAW.equals(actionCode)) {
-            requireStatus(status, CaseRules.CONTRACT_PENDING, "仅合同审核中的案件可以撤销");
         } else if (CaseRules.ACTION_CONTRACT_APPLY.equals(actionCode)
                 || CaseRules.ACTION_LETTER_APPLY.equals(actionCode)) {
             if (!(CaseRules.INTAKE_APPROVED.equals(status) || CaseRules.CONTRACT_APPROVED.equals(status)
@@ -534,7 +517,7 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
     /** 结案前必须没有仍待生效的必需合同。 */
     private void validateRequiredContracts(CaseRecord row) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? "
-                + "AND delete_flag=0 AND required_flag=1 AND contract_status NOT IN ('effective','terminated')",
+                + "AND delete_flag=0 AND contract_type='formal' AND required_flag=1 AND contract_status NOT IN ('effective','terminated')",
                 Integer.class, row.getTenantId(), row.getId());
         if (count != null && count > 0) {
             throw new IllegalArgumentException("仍有必需合同未生效或解除");
@@ -547,22 +530,9 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         }
     }
 
-    private String stageForSubmission(String actionCode) {
-        if (CaseRules.ACTION_INTAKE_SUBMIT.equals(actionCode)) return CaseRules.STAGE_INTAKE;
-        if (CaseRules.ACTION_CONTRACT_SUBMIT.equals(actionCode)) return CaseRules.STAGE_CONTRACT;
-        if (CaseRules.ACTION_CLOSURE_SUBMIT.equals(actionCode)) return CaseRules.STAGE_CLOSING;
-        return CaseRules.STAGE_ARCHIVE;
-    }
-
     private String stageForWithdrawal(String actionCode) {
         if (CaseRules.ACTION_INTAKE_WITHDRAW.equals(actionCode)) return CaseRules.STAGE_INTAKE;
-        if (CaseRules.ACTION_CONTRACT_WITHDRAW.equals(actionCode)) return CaseRules.STAGE_CONTRACT;
         return CaseRules.STAGE_CLOSING;
-    }
-
-    /** 在案件行已锁定的事务内追加新的阶段尝试，保留历史尝试。 */
-    private CaseStageInstance createPendingStage(CaseRecord row, String stageCode, RequestContext context) {
-        return createStage(row,stageCode,"pending",context,false);
     }
 
     /** 直接归档不创建审批待办，但保留已完成的归档阶段审计。 */
@@ -582,10 +552,10 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
                 return pending;
             }
         }
-        return createStage(row,CaseRules.STAGE_ARCHIVE,"approved",context,true);
+        return createStage(row,CaseRules.STAGE_ARCHIVE,"approved",context,"办理人员提交归档，归档阶段直接完成");
     }
 
-    private CaseStageInstance createStage(CaseRecord row,String stageCode,String stageStatus,RequestContext context,boolean completed) {
+    private CaseStageInstance createStage(CaseRecord row,String stageCode,String stageStatus,RequestContext context,String completionComment) {
         Integer maxAttempt = stages.selectList(new LambdaQueryWrapper<CaseStageInstance>()
                         .select(CaseStageInstance::getAttemptNo)
                         .eq(CaseStageInstance::getTenantId, row.getTenantId())
@@ -606,9 +576,9 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         stage.setSubmitterName(context.getUsername());
         LocalDateTime submittedAt=LocalDateTime.now();
         stage.setSubmittedAt(submittedAt);
-        if (completed) {
+        if (completionComment!=null) {
             stage.setReviewedAt(submittedAt);
-            stage.setReviewComment("办理人员提交归档，归档阶段直接完成");
+            stage.setReviewComment(completionComment);
         }
         stage.setRevision(0L);
         EntityFillUtils.fillAuditFields(stage, context, true);
@@ -661,31 +631,11 @@ public class CaseLifecycleServiceImpl implements ICaseLifecycleService {
         return stage;
     }
 
-    /** 将提交动作映射到案件摘要状态和当前阶段。 */
-    private void applySubmission(CaseRecord row, String actionCode) {
-        if (CaseRules.ACTION_INTAKE_SUBMIT.equals(actionCode)) {
-            row.setCaseStatus(CaseRules.REVIEW);
-            row.setCurrentStage(CaseRules.STAGE_INTAKE);
-        } else if (CaseRules.ACTION_CONTRACT_SUBMIT.equals(actionCode)) {
-            row.setCaseStatus(CaseRules.CONTRACT_PENDING);
-            row.setCurrentStage(CaseRules.STAGE_CONTRACT);
-        } else if (CaseRules.ACTION_CLOSURE_SUBMIT.equals(actionCode)) {
-            row.setCaseStatus(CaseRules.CLOSE_RISK_PENDING);
-            row.setCurrentStage(CaseRules.STAGE_CLOSING);
-        } else {
-            row.setCaseStatus(CaseRules.ARCHIVED);
-            row.setCurrentStage(CaseRules.STAGE_ARCHIVE);
-        }
-    }
-
     /** 撤回后回到对应阶段的可办理摘要状态。 */
     private void applyWithdrawal(CaseRecord row, String actionCode) {
         if (CaseRules.ACTION_INTAKE_WITHDRAW.equals(actionCode)) {
             row.setCaseStatus(CaseRules.DRAFT);
             row.setCurrentStage(CaseRules.STAGE_INTAKE);
-        } else if (CaseRules.ACTION_CONTRACT_WITHDRAW.equals(actionCode)) {
-            row.setCaseStatus(CaseRules.INTAKE_APPROVED);
-            row.setCurrentStage(CaseRules.STAGE_CONTRACT);
         } else {
             row.setCaseStatus(CaseRules.CONTRACT_EFFECTIVE);
             row.setCurrentStage(CaseRules.STAGE_CLOSING);

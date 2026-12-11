@@ -1,7 +1,5 @@
 import { requestClient } from '#/framework/api/request';
 
-export type CaseContractType = 'preliminary' | 'formal';
-
 export interface CaseContractFile {
   id: string;
   fileId: string | null;
@@ -10,7 +8,7 @@ export interface CaseContractFile {
   applicantName?: string;
   appliedAt?: string;
   contractStatus: string;
-  contractType: CaseContractType;
+  contractType: 'formal';
   contractVersion: number;
   fileSize?: number;
   contentType?: string;
@@ -19,9 +17,7 @@ export interface CaseContractFile {
 export interface CaseContractDetail {
   caseId: string;
   revision: number;
-  preliminaryContracts: CaseContractFile[];
   formalContracts: CaseContractFile[];
-  canUploadPreliminary: boolean;
   canUploadFormal: boolean;
   canSubmit: boolean;
   canApprove: boolean;
@@ -61,7 +57,7 @@ export interface CaseContractApplicationOptions {
   caseTitle: string;
   revision: number;
   pickupLocation: string;
-  templates: Array<{ id: string; name: string; contractType: CaseContractType }>;
+  templates: Array<{ id: string; name: string; contractType: 'formal' }>;
   addresses: CaseContractApplicationAddress[];
   applications: CaseContractApplication[];
   canApply: boolean;
@@ -73,7 +69,7 @@ export const getCaseContracts = (id: string) =>
 export const uploadCaseContract = (request: {
   caseId: string;
   revision: number;
-  contractType: CaseContractType;
+  contractType: 'formal';
   file: File;
 }) => requestClient.upload<CaseContractDetail>('/case/contract/upload', request);
 

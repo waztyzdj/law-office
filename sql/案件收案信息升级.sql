@@ -5,7 +5,7 @@ DROP TRIGGER IF EXISTS `trg_case_workflow_status`;
 ALTER TABLE `case_record`
     MODIFY COLUMN `case_status` varchar(20) NOT NULL DEFAULT 'draft' COMMENT '案件状态：draft-草稿，risk_review-待审核（审核逻辑后续实现），processing-办理中，closing-结案审核，archived-已归档，canceled-已取消',
     MODIFY COLUMN `current_process_instance_id` varchar(64) DEFAULT NULL COMMENT '历史审批中心实例关联字段，废弃且不参与案件权限或状态流转',
-    MODIFY COLUMN `receive_date` date DEFAULT NULL COMMENT '收案日期，后续审核通过并进入办理中时记录';
+    MODIFY COLUMN `receive_date` date DEFAULT NULL COMMENT '收案日期，成案阶段完成时记录';
 
 CREATE TABLE IF NOT EXISTS `case_intake_info`
 (

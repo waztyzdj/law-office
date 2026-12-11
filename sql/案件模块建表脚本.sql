@@ -87,7 +87,7 @@ CREATE TABLE `case_record`
     `case_status` varchar(40) NOT NULL DEFAULT 'draft' COMMENT '案件状态摘要：draft、risk_review、intake_rejected、intake_approved、contract_pending、contract_approved、contract_rejected、contract_changing、contract_terminating、contract_effective、contract_terminated、close_risk_pending、close_rejected、closed_unarchived、archived、canceled；processing/closing/close_finance_pending/archive_pending 为旧数据兼容状态',
     `current_stage` varchar(40) DEFAULT NULL COMMENT '当前流程阶段快照',
     `current_process_instance_id` varchar(64) DEFAULT NULL COMMENT '历史审批中心实例关联字段，废弃且不参与案件权限或状态流转',
-    `receive_date` date DEFAULT NULL COMMENT '收案日期，后续审核通过并进入办理中时记录',
+    `receive_date` date DEFAULT NULL COMMENT '收案日期，成案阶段完成时记录',
     `close_date` date DEFAULT NULL COMMENT '结案日期，风控结案审核通过时记录',
     `lawyer_insight` varchar(2000) DEFAULT NULL COMMENT '结案律师心得，选填，最多2000字',
     `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
@@ -319,6 +319,6 @@ CREATE TABLE `case_intake_fee`
 -- Application constraints: atomic sequence allocation, no reuse after logical delete;
 -- type locked after first draft save; public-source fields validated;
 -- intake stores case, selected entrusting-party client, and fee details in dedicated tables;
--- intake submit atomically moves draft to risk_review (review actions are a later feature);
+-- submitting intake completes the intake stage and opens a pending contract review;
 -- one lead_lawyer and one business_manager per case; tenant ownership checked across all IDs.
 -- 案件菜单及权限由独立脚本「案件管理菜单.sql」「案件管理权限.sql」初始化。

@@ -2,12 +2,13 @@
 import type { CaseDetail, CaseIntakeDetail, MemberRole } from '#/api/case/management';
 
 import { computed } from 'vue';
-import { Button } from 'ant-design-vue';
+import { Alert, Button } from 'ant-design-vue';
 
 import {
   caseStatus,
   caseTypes,
   criminalTypes,
+  feeMethods,
   litigationStages,
   sortLitigationStages,
   sourceTypes,
@@ -18,12 +19,13 @@ const props = withDefaults(defineProps<{
   intake?: CaseIntakeDetail;
   intakeLoading?: boolean;
   intakeFailed?: boolean;
+  showIntakeSummary?: boolean;
 }>(), {
   intake: undefined,
   intakeLoading: false,
   intakeFailed: false,
 });
-const emit = defineEmits<{ showParties: [] }>();
+const emit = defineEmits<{ showParties: []; retryIntake: [] }>();
 
 /** 收案资料独立加载，失败时不把旧资料或默认值当作当前案件的业务事实。 */
 function intakeValue(resolve: (intake: CaseIntakeDetail) => string | undefined) {
@@ -83,6 +85,21 @@ const peopleFields = computed(() => [
 ]);
 const court = computed(() => intakeValue((intake) => intake.caseInfo?.courtName));
 const description = computed(() => intakeValue((intake) => intake.caseInfo?.caseDescription));
+const currency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const intakeFields = computed(() => {
+  const client = props.intake?.clientInfo;
+  const fee = props.intake?.feeInfo;
+  return [
+    { label: '客户名称', value: client?.clientName },
+    { label: '联系电话', value: client?.phone },
+    { label: '邮箱地址', value: client?.email },
+    { label: '地址', value: client?.address },
+    { label: '收费方式', value: fee?.feeMethod && (feeMethods[fee.feeMethod] || fee.feeMethod) },
+    { label: '标的金额（元）', value: fee?.targetAmount == null ? '' : currency.format(fee.targetAmount) },
+    { label: '累计应收金额（元）', value: fee?.cumulativeReceivable == null ? '' : currency.format(fee.cumulativeReceivable) },
+    { label: '收费补充说明', value: fee?.supplement },
+  ];
+});
 const receivedAt = computed(() => {
   if (props.intakeFailed) return props.detail.record.receiveDate || '加载失败';
   if (props.intakeLoading) return props.detail.record.receiveDate || '加载中…';
@@ -122,6 +139,18 @@ const receivedAt = computed(() => {
       </div>
     </dl>
 
+    <section v-if="showIntakeSummary" class="intake-summary">
+      <h3>收案客户及收费信息</h3>
+      <Alert v-if="intakeFailed" type="error" message="收案信息加载失败" show-icon>
+        <template #action><Button type="primary" ghost @click="emit('retryIntake')">重试</Button></template>
+      </Alert>
+      <div v-else-if="intakeLoading">正在加载收案信息…</div>
+      <dl v-else class="facts intake-facts">
+        <div v-for="field in intakeFields" :key="field.label" class="fact">
+          <dt>{{ field.label }}：</dt><dd>{{ field.value }}</dd>
+        </div>
+      </dl>
+    </section>
     <dl class="facts record-meta">
       <dt>录入人：</dt><dd>{{ detail.record.creatorName || detail.record.createBy }}</dd>
       <dt>收案时间：</dt><dd>{{ receivedAt }}</dd>
@@ -175,6 +204,14 @@ const receivedAt = computed(() => {
 .case-description dd {
   white-space: pre-line;
 }
+.intake-summary {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px dashed hsl(var(--border));
+}
+.intake-summary h3 { margin: 0 0 14px; color: hsl(var(--primary)); font-size: 14px; font-weight: 600; }
+.intake-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.intake-facts dd { white-space: pre-line; }
 .record-meta {
   grid-template-columns: max-content minmax(0, max-content);
   justify-content: end;
@@ -190,6 +227,7 @@ const receivedAt = computed(() => {
 }
 @media (max-width: 640px) {
   .basic-facts,
+  .intake-facts,
   .people-summary { grid-template-columns: 1fr; }
   .fact { flex-wrap: wrap; gap: 4px 0; }
   .record-meta { justify-content: start; }

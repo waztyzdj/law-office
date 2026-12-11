@@ -92,7 +92,7 @@
 | `case:cause:view`、`case:cause:edit` | 查询或维护本租户案由，编辑包含查询。 |
 | `case:project-type:view`、`case:project-type:edit` | 查询或维护本租户非诉项目类型，编辑包含查询。 |
 
-普通用户仅可查看本人发起或参与的案件。已授予查询或编辑权限的当前租户管理员、平台管理员可查看当前租户的全部案件，但不能替换已确定的主办律师，也不因此获得案件编辑和审核提交权。主办律师固定为案件首次保存时的当前用户，后续编辑和成员调整均保留该人员关系。仅主办律师可编辑、维护收案资料、提交审核和执行案件业务操作；协办律师、律师助理及业务员仅可查看或下载。操作日志仅主办律师、当前租户风控主管和财务主管可见。财务主管独立负责收支明细的新增、修改和删除，修改前后字段变化写入操作日志。收案保存保持 `draft`，主办律师另行执行 `intake_submit` 后才进入 `risk_review`（待风控审核）。当前租户角色编码为 `fengkong` 的有效人员收到待办，可从待办跳转案件详情；任一风控主管完成审核后，该次待办结束。审核通过进入 `intake_approved`，第一阶段完成；审核不通过进入 `intake_rejected`，允许主办律师补充资料再提交。不创建审批中心流程。
+普通用户仅可查看本人发起或参与的案件。已授予查询或编辑权限的当前租户管理员、平台管理员可查看当前租户的全部案件，但不能替换已确定的主办律师，也不因此获得案件编辑和审核提交权。主办律师固定为案件首次保存时的当前用户，负责编辑、维护收案资料和提交审核。协办律师、律师助理及业务员仅可查看或下载。操作日志仅主办律师、当前租户风控主管和财务主管可见。财务主管独立负责收支明细的新增、修改和删除，修改前后字段变化写入操作日志。收案保存后仍为 `draft`。主办律师执行 `intake_submit` 时，成案阶段完成，案件进入 `contract_pending`（`currentStage=contract`）。当前租户角色编码为 `fengkong` 的人员收到合同审核待办，可从案件详情查看已提交的收案资料。
 
 ## 案件
 
@@ -102,11 +102,11 @@
 | `POST /case/detail` | `{ "id": "案件ID" }` | 返回 `{ record, members, parties }`。当事人证件仅返回脱敏字段。`record.tenantName` 为本案所属租户名称（用于所属分所展示），`creatorName` 为本租户内解析的录入人姓名，无法解析时保留录入账号。 |
 | `POST /case/save` | 案件草稿结构 | 新建草稿，或由本案主办律师按 `id`、`revision` 更新草稿并整体覆盖参与人和当事人。新建首次保存时服务端固定当前登录人为主办律师；后续保存不能替换或移除该关系。草稿录入人和管理员身份不能代替主办律师。首次保存时由服务端生成只读案件编号和案件名称，新建返回保存后的详情。 |
 | `POST /case/delete` | `{ "id": "案件ID", "revision": 1 }` | 仅本案主办律师可逻辑删除草稿。 |
-| `POST /case/intake/detail` | `{ "id": "案件ID" }` | 查询收案资料和委托人选项；无已保存资料时返回空对象和委托人列表。`receivedAt` 为首次保存收案资料的时间，未收案时为空。 |
+| `POST /case/intake/detail` | `{ "id": "案件ID" }` | 按案件可见范围查询案件、客户、收费资料和委托人选项，供风控主管在审核时只读查阅；无已保存资料时返回空对象和委托人列表。`receivedAt` 为首次保存收案资料的时间，未收案时为空。 |
 | `POST /case/intake/save` | 收案资料结构 | 仅本案主办律师可在草稿下保存案件信息、选定委托人及客户联系方式、收费信息，推进案件 `revision` 并记录 `intake_save`；仍保持 `draft/intake`，不创建待审阶段。请求携带案件 `caseId`、`revision`；客户主体必须是该案件有效委托人。 |
 | `POST /case/lifecycle/detail` | `{ "id": "案件ID" }` | 查询成案、合同、结案、归档四阶段状态、当前用户可执行按钮和动作记录，以及风控/财务意见。服务端按案件权限、角色和当前状态计算按钮；仅向主办律师返回案件编辑和审核提交动作，详情的 `canViewOperationLog` 表示能否查看案件操作日志。财务动作记录通过可选字段 `actionRecords[].transactionType` 返回同租户、本案关联流水的类型，取值见 `case_finance_transaction.transaction_type`；无法关联时为空。 |
-| `POST /case/lifecycle/action` | `{ "caseId": "案件ID", "revision": 3, "actionCode": "contract_submit", "idempotencyKey": "..." }` | 在案件版本匹配时执行阶段动作并追加阶段/动作审计。草稿编辑、收案、提交审核和归档提交强制校验本案主办律师身份；成案审核与结案提交会向当前租户风控主管发送待办；`archive_submit` 提交后直接写入归档记录并将案件设为 `archived`，不创建归档审批待办。 |
-| `POST /case/lifecycle/review` | `{ "caseId": "案件ID", "revision": 3, "result": "approve", "comment": "审核意见" }` | 风控主管审核待审收案，`result` 为 `approve` 或 `reject`。写入阶段审核人、审核时间和审核意见，并同步详情页的最新风控意见。 |
+| `POST /case/lifecycle/action` | `{ "caseId": "案件ID", "revision": 3, "actionCode": "intake_submit", "idempotencyKey": "..." }` | 提交风控审核时校验主办律师、案件版本和收案资料，完成成案阶段、创建合同待审阶段并发送合同审核待办。`archive_submit` 由主办律师提交后直接记入归档并置为 `archived`。 |
+| `POST /case/lifecycle/review` | `{ "caseId": "案件ID", "revision": 3, "result": "approve", "comment": "审核意见" }` | 风控主管处理升级前仍处于 `risk_review` 的收案待办，通过后直接开启合同审核。`result` 为 `approve` 或 `reject`。写入阶段审核人、审核时间和审核意见，并同步详情页的最新风控意见。 |
 | `POST /case/closure/review` | `{ "caseId": "案件ID", "revision": 4, "result": "approve", "comment": "审核意见" }` | 当前租户风控主管审核已提交的结案资料。通过后直接进入 `closed_unarchived/archive` 待归档只读状态；不通过进入 `close_rejected/closing`，可补充后重提。 |
 | `POST /case/opinion/save` | `{ "caseId": "案件ID", "revision": 3, "opinionType": "risk", "opinion": "意见内容" }` | 保存风控或财务意见，`opinionType` 为 `risk` 或 `finance`，意见必填且最多 2000 字。对应主管角色、案件访问和版本由服务端校验，姓名和时间由服务端记录。 |
 | `POST /case/closure/insight/save` | `{ "caseId": "案件ID", "revision": 3, "insight": "办理心得" }` | 保存选填律师心得，最多 2000 字，可传空字符串清空；校验案件版本和结案资料编辑能力，返回更新后的生命周期详情。 |
@@ -198,15 +198,15 @@
 
 | 方法与路径 | 请求体 | 说明 |
 | --- | --- | --- |
-| `POST /case/contract/detail` | `{ "id": "案件ID" }` | 查询预审合同、正式合同及当前用户可执行能力。需案件查询或编辑权限，并通过案件可见范围校验。 |
-| `POST /case/contract/upload` | `multipart/form-data`，字段 `caseId`、`revision`、`contractType`、`file` | `contractType` 为 `preliminary` 或 `formal`，文件非空且不超过 20 MB，扩展名/MIME 等继续由系统文件服务校验。预审合同仅主办律师上传并保存 `draft`；重复上传覆盖本轮未提交文件，不生成阶段或待办，待审期间禁止覆盖。正式合同仅当前租户 `fengkong` 角色在本轮待审阶段上传；每轮仅保留一份有效正式合同，重复上传覆盖本轮旧正式合同，其他审核轮次不受影响。 |
-| `POST /case/contract/submit` | `{ "caseId": "案件ID", "revision": 3 }` | 主办律师在详情右上角点击“提交预审合同”确认提交。允许不存在预审草稿，但须有案件编辑权限且无待审合同阶段；创建本轮阶段并将案件设为 `contract_pending`，向 `fengkong` 推送共享待办。 |
-| `POST /case/contract/approve` | `{ "caseId": "案件ID", "revision": 3, "comment": "审核意见" }` | 风控主管单独确认合同通过，`comment` 可选且最多 2000 字。必须处于合同待审状态且有本轮有效正式合同；若本轮上传过预审，也须有有效预审合同。通过后合同生效，第二阶段完成，案件 `caseStatus=contract_effective`、`currentStage=closing`。 |
+| `POST /case/contract/detail` | `{ "id": "案件ID" }` | 查询正式合同及当前用户可执行的操作。需案件查询或编辑权限，并通过案件可见范围校验。 |
+| `POST /case/contract/upload` | `multipart/form-data`，字段 `caseId`、`revision`、`contractType`、`file` | 仅当前租户 `fengkong` 风控主管可在合同待审时上传，`contractType=formal`。文件须为非空 PDF，最大 20 MB，服务端校验后缀、MIME 和文件内容。重传覆盖本轮已有正式合同。 |
+| `POST /case/contract/submit` | `{ "caseId": "案件ID", "revision": 3 }` | 主办律师在 `contract_rejected` 或升级前的 `intake_approved` 状态下提交合同审核。创建新一轮合同阶段，将案件置为 `contract_pending`，并向风控主管推送待办。 |
+| `POST /case/contract/approve` | `{ "caseId": "案件ID", "revision": 3, "comment": "审核意见" }` | 风控主管确认合同通过。`comment` 可选，最多 2000 字。当前轮须有有效的正式 PDF 合同。通过后合同生效，案件进入 `caseStatus=contract_effective`、`currentStage=closing`。 |
 | `POST /case/contract/reject` | `{ "caseId": "案件ID", "revision": 3, "comment": "退回原因" }` | 风控主管在详情右上角退回当前待审合同，需现有案件查询或编辑权限；无需先上传正式合同。`comment` 必填，trim 后非空且最多 2000 字。本轮阶段及合同标记为 `rejected`，案件变为 `contract_rejected`、`currentStage=contract`，结束本轮共享待办并记录审核人、时间及退回原因。 |
 
-五个接口均返回 `CaseContractDetail`：`{ caseId, revision, preliminaryContracts, formalContracts, canUploadPreliminary, canSubmit, canUploadFormal, canApprove, canReject }`。`canSubmit` 要求当前用户为本案主办律师且具有案件编辑权限，案件处于 `intake_approved` 或 `contract_rejected`，无待审阶段；预审草稿可为空。`canReject` 要求具有案件访问权限的当前租户风控主管及有效合同待审阶段，不依赖正式文件是否已上传。两类列表的文件项均包含 `{ id, fileId, fileName, fileSize, contentType, applicantName, appliedAt, contractStatus, contractType, contractVersion }`，下载复用 `GET /case/file/download/{fileId}`。列表保留历史审核轮，每轮有效正式合同最多一份。文件名作为合同名称，不另要求名称或签章勾选；正式合同为双方完成线下签章后的文件材料。
+五个接口均返回 `CaseContractDetail`，含 `caseId`、`revision`、`formalContracts`、`canSubmit`、`canUploadFormal`、`canApprove` 和 `canReject`。`canSubmit` 供具备案件编辑权限的主办律师在合同退回或历史成案已通过时发起审核。`canReject` 要求当前用户为有案件访问权限的本租户风控主管，且存在有效合同待审阶段。正式合同列表包括历史审核轮，文件项含 `id`、`fileId`、`fileName`、`fileNo`、`fileSize`、`contentType`、`applicantName`、`appliedAt`、`contractStatus`、`contractType` 和 `contractVersion`。已生效正式合同的获取权限见合同申请接口。
 
-上传、提交、通过和退回都需最新 `revision`。预审草稿覆盖时软删旧 `case_contract`、解除旧案件文件关联；正式重传仅软删当前待审轮旧正式合同并解除其文件关联，两者均保留系统共享文件对象及其他已提交轮次。客户端在正式合同覆盖上传前确认，上传完成后明确提示已覆盖；只上传正式文件不会自动审核通过。退回后主办律师重新上传预审草稿并手动提交新一轮审核，上一轮合同、阶段、动作和退回原因保留。服务端校验正式文件；若本轮已上传预审，则该预审也须有效，历史合同不能满足新一轮审核条件。客户端依据 `canUploadPreliminary`、`canSubmit`、`canUploadFormal`、`canApprove`、`canReject` 展示操作；既有通用阶段动作不能跳过合同文件检查直接完成合同阶段。合同文件审核复用已有表；获取申请审核另按 `case_application_review_upgrade.sql` 补齐申请审核字段，旧合同获取申请默认进入 `pending`，须重新审核通过才可下载。
+上传、提交、通过和退回均使用最新 `revision`。覆盖正式合同时仅软删本轮旧合同记录并解除其案件文件关联，保留共享文件对象和历史审核轮。历史待审正式文件如为其他格式，须先重传 PDF 再确认通过。
 
 ## 案由与非诉项目类型
 
@@ -231,7 +231,7 @@
 
 上传复用 `ISysFilesService`，案件文件使用 `sys_file_relation.biz_type=case`。文档中心不可直接编辑或删除案件附件。
 
-案件附件上传和列表返回只读 `fileNo`；合同详情的 `preliminaryContracts`、`formalContracts` 文件也返回 `fileNo`。服务端格式为前缀 + `caseSerialNo` + 三位流水：合同 `HT`、全部六类结案附件 `JA`、其他附件 `FJ`，各前缀在本案内独立递增、上限 999，覆盖或移除后不复用。示例为 `HTN2612001001`、`JAN2612001001`、`FJN2612001001`。结案中引用正式合同保留原 `HT` 号码；文件名称不变，上传请求不接收编号字段。当事人导入不保存附件，不分配文件号。
+案件附件上传和列表返回只读 `fileNo`；合同详情的 `formalContracts` 文件也返回 `fileNo`。服务端格式为前缀 + `caseSerialNo` + 三位流水：合同 `HT`、全部六类结案附件 `JA`、其他附件 `FJ`，各前缀在本案内独立递增、上限 999，覆盖或移除后不复用。示例为 `HTN2612001001`、`JAN2612001001`、`FJN2612001001`。结案中引用正式合同保留原 `HT` 号码；文件名称不变，上传请求不接收编号字段。当事人导入不保存附件，不分配文件号。
 
 | 结案用途 `bizPurpose` | 显示分类 |
 | --- | --- |

@@ -29,6 +29,7 @@ import com.lawoffice.casefile.service.ICaseInvoiceService;
 import com.lawoffice.casefile.req.CaseLifecycleRequest;
 import com.lawoffice.casefile.req.CaseContractRequest;
 import com.lawoffice.casefile.service.ICaseRiskNotificationService;
+import com.lawoffice.casefile.service.ICaseContractService;
 import com.lawoffice.casefile.service.ICaseFileService;
 import com.lawoffice.casefile.req.CaseRequest.Change;
 import com.lawoffice.casefile.req.CaseRequest.Cause;
@@ -415,7 +416,7 @@ class CasePersistenceIT {
                     + "AND delete_flag=0",Integer.class,tenant,saved.getId()));
             assertFalse(cases.history(saved.getId(),ctx).toString().contains("13800000000"));
             assertTrue(intake.isReadyForSubmission(records.selectById(saved.getId())));
-            assertRejectedIntakeCanBeSavedAndResubmitted(saved.getId(),result.getRevision(),request);
+            assertRiskReviewerCanReadIntakeAndApproveContract(saved.getId(),result.getRevision(),request);
             jdbc.update("UPDATE sys_user_tenant SET status='8' WHERE tenant_id=? AND user_id=?",tenant,ctx.getUserId());
             assertFalse(intake.isReadyForSubmission(records.selectById(saved.getId())));
             jdbc.update("UPDATE sys_user_tenant SET status='1' WHERE tenant_id=? AND user_id=?",tenant,ctx.getUserId());
@@ -425,30 +426,50 @@ class CasePersistenceIT {
         });
     }
 
-    /** 真实 MySQL 上验证收案退回后继续保存资料，再生成新尝试，不覆盖已退回的审核历史。 */
-    private void assertRejectedIntakeCanBeSavedAndResubmitted(String caseId,long revision,CaseIntakeRequest.Save input) {
+    /** 一次提交完成成案并生成风控合同待办；非案件成员的风控主管也可读取收案资料。 */
+    private void assertRiskReviewerCanReadIntakeAndApproveContract(String caseId,long revision,CaseIntakeRequest.Save input) {
         String reviewer=UUID.randomUUID().toString();
         insertRiskReviewer(reviewer,tenant);
         var reviewCtx=RequestContext.builder().tenantId(tenant).userId(reviewer).username(reviewer).build();
         var permission=new Permission();permission.setPerms(CaseRules.VIEW);
         when(users.getUserPermissionsInCurrentTenant(reviewer)).thenReturn(List.of(permission));
         var notifications=mock(ICaseRiskNotificationService.class);
+        var minio=mock(MinioUtils.class);
+        when(minio.uploadFileAndReturnObjectName(any(org.springframework.web.multipart.MultipartFile.class)))
+                .thenReturn("contract-test/"+caseId+".pdf");
+        var storage=new SysFilesServiceImpl(session.getMapper(SysFileRelationMapper.class),new SysFileMetadataServiceImpl(),minio,null);
+        ReflectionTestUtils.setField(storage,"baseMapper",session.getMapper(SysFilesMapper.class));
+        var contracts=contractService(notifications,storage);
         var lifecycle=new CaseLifecycleServiceImpl(access,intake,records,session.getMapper(CaseStageInstanceMapper.class),
-                session.getMapper(CaseBusinessActionMapper.class),session.getMapper(CaseContractMapper.class),jdbc,
+                session.getMapper(CaseBusinessActionMapper.class),contracts,jdbc,
                 session.getMapper(CaseOpinionMapper.class),new CaseReviewAccessServiceImpl(jdbc),notifications,mock(ICaseFileService.class));
         var submitted=lifecycle.action(new CaseLifecycleRequest.Action(caseId,revision,"intake_submit",null,null,null,null),ctx);
-        assertEquals(CaseRules.REVIEW,submitted.getCaseStatus());
-        var rejected=lifecycle.review(new CaseLifecycleRequest.Review(caseId,submitted.getRevision(),"reject","补充收案资料"),reviewCtx);
-        assertEquals(CaseRules.INTAKE_REJECTED,rejected.getCaseStatus());
-        var saved=intake.save(new CaseIntakeRequest.Save(caseId,rejected.getRevision(),input.caseInfo(),input.clientInfo(),input.feeInfo()),ctx);
-        assertEquals(CaseRules.INTAKE_REJECTED,saved.getCaseStatus());
-        var resubmitted=lifecycle.action(new CaseLifecycleRequest.Action(caseId,saved.getRevision(),"intake_submit",null,null,null,null),ctx);
-        assertEquals(CaseRules.REVIEW,resubmitted.getCaseStatus());
-        assertEquals(List.of("rejected","pending"),jdbc.queryForList("SELECT stage_status FROM case_stage_instance "
-                + "WHERE tenant_id=? AND case_id=? ORDER BY attempt_no",String.class,tenant,caseId));
-        assertEquals(2,jdbc.queryForObject("SELECT MAX(attempt_no) FROM case_stage_instance WHERE tenant_id=? AND case_id=?",
-                Integer.class,tenant,caseId));
-        verify(notifications,times(2)).send(any(),any(),eq(ctx));
+        assertEquals(CaseRules.CONTRACT_PENDING,submitted.getCaseStatus());
+        assertEquals(CaseRules.STAGE_CONTRACT,submitted.getCurrentStage());
+        assertEquals(List.of("contract:pending","intake:approved"),jdbc.queryForList(
+                "SELECT CONCAT(stage_code,':',stage_status) FROM case_stage_instance WHERE tenant_id=? AND case_id=? ORDER BY stage_code",
+                String.class,tenant,caseId));
+        var visible=intake.detail(caseId,reviewCtx);
+        assertEquals(input.caseInfo().caseDescription(),visible.getCaseInfo().getCaseDescription());
+        assertEquals(input.clientInfo().phone(),visible.getClientInfo().getPhone());
+        assertEquals(input.feeInfo().targetAmount(),visible.getFeeInfo().getTargetAmount());
+        var todos=new CaseTodoServiceImpl(access,new CaseReviewAccessServiceImpl(jdbc),session.getMapper(CaseTodoMapper.class));
+        assertEquals(List.of("contract"),todos.page(1,10,false,reviewCtx).getRecords().stream().map(todo -> todo.getStageCode()).toList());
+        verify(notifications).sendContract(any(),any(),eq(ctx));
+        var pdf=new MockMultipartFile("file","盖章合同.pdf","application/pdf","%PDF-1.7\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        var uploaded=contracts.upload(contractUpload(caseId,submitted.getRevision(),"formal"),pdf,reviewCtx);
+        assertTrue(uploaded.isCanApprove());
+        contracts.approve(new CaseContractRequest.Approve(caseId,uploaded.getRevision(),"核对无误"),reviewCtx);
+        var completed=lifecycle.detail(caseId,reviewCtx);
+        assertEquals(CaseRules.STAGE_CLOSING,completed.getCurrentStage());
+        assertEquals(CaseRules.CONTRACT_EFFECTIVE,completed.getCaseStatus());
+        assertEquals(0,todos.count(false,reviewCtx));
+    }
+
+    private CaseContractServiceImpl contractService(ICaseRiskNotificationService notifications,ISysFilesService storage) {
+        return new CaseContractServiceImpl(access,new CaseReviewAccessServiceImpl(jdbc),storage,
+                notifications,records,session.getMapper(CaseContractMapper.class),session.getMapper(CaseStageInstanceMapper.class),
+                session.getMapper(CaseBusinessActionMapper.class),users,new CaseNumberServiceImpl(session.getMapper(CaseNumberSequenceMapper.class)));
     }
 
     @Test
@@ -547,7 +568,7 @@ class CasePersistenceIT {
         var caseFiles=new CaseFileServiceImpl(access,mock(ISysFilesService.class),
                 session.getMapper(SysFileRelationMapper.class),users,new CaseNumberServiceImpl(session.getMapper(CaseNumberSequenceMapper.class)));
         var lifecycle=new CaseLifecycleServiceImpl(access,intake,records,session.getMapper(CaseStageInstanceMapper.class),
-                session.getMapper(CaseBusinessActionMapper.class),session.getMapper(CaseContractMapper.class),jdbc,
+                session.getMapper(CaseBusinessActionMapper.class),mock(ICaseContractService.class),jdbc,
                 session.getMapper(CaseOpinionMapper.class),new CaseReviewAccessServiceImpl(jdbc),
                 mock(ICaseRiskNotificationService.class),caseFiles);
         tx.executeWithoutResult(transaction -> {
@@ -583,7 +604,7 @@ class CasePersistenceIT {
         when(users.getUserPermissionsInCurrentTenant(reviewerId)).thenReturn(List.of(permission));
         var reviewAccess=new CaseReviewAccessServiceImpl(jdbc);
         var lifecycle=new CaseLifecycleServiceImpl(access,intake,records,session.getMapper(CaseStageInstanceMapper.class),
-                session.getMapper(CaseBusinessActionMapper.class),session.getMapper(CaseContractMapper.class),jdbc,
+                session.getMapper(CaseBusinessActionMapper.class),contractService(mock(ICaseRiskNotificationService.class),mock(ISysFilesService.class)),jdbc,
                 session.getMapper(CaseOpinionMapper.class),reviewAccess,mock(ICaseRiskNotificationService.class),mock(ICaseFileService.class));
         var todos=new CaseTodoServiceImpl(access,reviewAccess,session.getMapper(CaseTodoMapper.class));
         tx.executeWithoutResult(transaction -> {
@@ -603,14 +624,15 @@ class CasePersistenceIT {
 
             var result=lifecycle.review(new CaseLifecycleRequest.Review(caseId,7L,"approve","风险审核完成"),reviewCtx);
 
-            assertEquals(CaseRules.INTAKE_APPROVED,result.getCaseStatus());
+            assertEquals(CaseRules.CONTRACT_PENDING,result.getCaseStatus());
             assertEquals("approved",jdbc.queryForObject("SELECT stage_status FROM case_stage_instance WHERE id=?",String.class,stageId));
             assertEquals("风险审核完成",jdbc.queryForObject("SELECT opinion FROM case_opinion WHERE tenant_id=? AND case_id=? AND opinion_type='risk'",
                     String.class,tenant,caseId));
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_business_action WHERE tenant_id=? AND case_id=? AND action_code='intake_approve'",
                     Integer.class,tenant,caseId));
             session.clearCache();
-            assertEquals(0,todos.count(false,reviewCtx));
+            assertEquals(1,todos.count(false,reviewCtx));
+            assertEquals("contract",todos.page(1,10,false,reviewCtx).getRecords().get(0).getStageCode());
             assertEquals(1,todos.count(true,reviewCtx));
             assertEquals("approved",todos.page(1,10,true,reviewCtx).getRecords().get(0).getStatus());
             assertThrows(IllegalArgumentException.class,() ->
@@ -620,7 +642,7 @@ class CasePersistenceIT {
             jdbc.update("INSERT INTO case_stage_instance(id,tenant_id,case_id,stage_code,attempt_no,stage_status,revision) "
                     + "VALUES(?,?,?,'intake',2,'pending',0)",nextStage,tenant,caseId);
             session.clearCache();
-            assertEquals(nextStage,todos.page(1,10,false,reviewCtx).getRecords().get(0).getId());
+            assertTrue(todos.page(1,10,false,reviewCtx).getRecords().stream().anyMatch(todo -> nextStage.equals(todo.getId())));
             var rejected=lifecycle.review(new CaseLifecycleRequest.Review(caseId,8L,"reject","请补充材料"),reviewCtx);
             assertEquals(CaseRules.INTAKE_REJECTED,rejected.getCaseStatus());
             assertEquals("请补充材料",jdbc.queryForObject("SELECT opinion FROM case_opinion WHERE tenant_id=? AND case_id=? AND opinion_type='risk'",
@@ -778,57 +800,34 @@ class CasePersistenceIT {
             jdbc.update("INSERT INTO case_user_relation(id,tenant_id,case_id,user_id,relation_type) VALUES(UUID(),?,?,'tester','lead_lawyer')",tenant,caseId);
             jdbc.update("INSERT INTO case_stage_instance(id,tenant_id,case_id,stage_code,attempt_no,stage_status,reviewer_user_id,revision) "
                     + "VALUES(UUID(),?,?,'intake',1,'approved',?,0)",tenant,caseId,reviewer);
-            var file=new MockMultipartFile("file","合同预审.pdf","application/pdf",new byte[]{1,2,3});
-            var first=service.upload(contractUpload(caseId,7L,"preliminary"),file,ctx);
-            assertEquals(1,first.getPreliminaryContracts().size());assertFalse(first.isCanApprove());assertTrue(first.isCanSubmit());
-            String originalContract=first.getPreliminaryContracts().get(0).getId();
-            String originalRelation=jdbc.queryForObject("SELECT file_relation_id FROM case_contract WHERE id=?",String.class,originalContract);
-            assertEquals("intake_approved",records.selectById(caseId).getCaseStatus());
-            assertEquals(0,todos.count(false,reviewCtx));
-            verifyNoInteractions(notifications);
-            var appended=service.upload(contractUpload(caseId,8L,"preliminary"),file,ctx);
-            assertEquals(1,appended.getPreliminaryContracts().size());assertTrue(appended.isCanSubmit());
-            assertNotEquals(originalContract,appended.getPreliminaryContracts().get(0).getId());
-            assertEquals(1,jdbc.queryForObject("SELECT delete_flag FROM case_contract WHERE id=?",Integer.class,originalContract));
-            assertEquals(1,jdbc.queryForObject("SELECT delete_flag FROM sys_file_relation WHERE id=?",Integer.class,originalRelation));
-            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM case_stage_instance WHERE tenant_id=? AND case_id=? AND stage_code='contract'",
-                    Integer.class,tenant,caseId));
-            var submitted=service.submit(new CaseContractRequest.Submit(caseId,9L),ctx);
-            assertFalse(submitted.isCanUploadPreliminary());assertFalse(submitted.isCanSubmit());
+            var file=new MockMultipartFile("file","盖章合同.pdf","application/pdf","%PDF-1.7\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            var submitted=service.submit(new CaseContractRequest.Submit(caseId,7L),ctx);
+            assertFalse(submitted.isCanSubmit());
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_stage_instance WHERE tenant_id=? AND case_id=? AND stage_code='contract' AND stage_status='pending'",
                     Integer.class,tenant,caseId));
             assertEquals(1,todos.count(false,reviewCtx));
             assertEquals("contract",todos.page(1,10,false,reviewCtx).getRecords().get(0).getStageCode());
             assertEquals(1,todos.count(true,reviewCtx));
-            assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit(caseId,10L),ctx));
-            assertThrows(IllegalArgumentException.class,() -> service.upload(contractUpload(caseId,10L,"preliminary"),file,ctx));
-            assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve(caseId,10L,null),reviewCtx));
-            assertThrows(IllegalArgumentException.class,() -> service.upload(contractUpload(caseId,10L,"formal"),file,ctx));
-            var formal=service.upload(contractUpload(caseId,10L,"formal"),new MockMultipartFile("file","盖章合同.pdf","application/pdf",new byte[]{4,5,6}),reviewCtx);
+            assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit(caseId,8L),ctx));
+            assertThrows(IllegalArgumentException.class,() -> service.upload(contractUpload(caseId,8L,"preliminary"),file,ctx));
+            assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve(caseId,8L,null),reviewCtx));
+            assertThrows(IllegalArgumentException.class,() -> service.upload(contractUpload(caseId,8L,"formal"),file,ctx));
+            var formal=service.upload(contractUpload(caseId,8L,"formal"),file,reviewCtx);
             assertTrue(formal.isCanApprove());assertEquals(1,formal.getFormalContracts().size());
             assertNotNull(formal.getFormalContracts().get(0).getFileId());
-            var completed=service.approve(new CaseContractRequest.Approve(caseId,11L,"盖章确认"),reviewCtx);
-            assertFalse(completed.isCanApprove());assertEquals(12L,completed.getRevision());
+            var completed=service.approve(new CaseContractRequest.Approve(caseId,9L,"盖章确认"),reviewCtx);
+            assertFalse(completed.isCanApprove());assertEquals(10L,completed.getRevision());
             assertEquals("contract_effective",records.selectById(caseId).getCaseStatus());
             assertEquals("closing",records.selectById(caseId).getCurrentStage());
-            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND contract_status='effective'",
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND contract_status='effective'",
                     Integer.class,tenant,caseId));
-            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM sys_file_relation WHERE tenant_id=? AND biz_type='case' AND biz_id=? AND biz_purpose='contract' AND delete_flag=0",
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM sys_file_relation WHERE tenant_id=? AND biz_type='case' AND biz_id=? AND biz_purpose='contract' AND delete_flag=0",
                     Integer.class,tenant,caseId));
             assertEquals(0,todos.count(false,reviewCtx));assertEquals(2,todos.count(true,reviewCtx));
             assertEquals(2,todos.page(1,1,true,reviewCtx).getTotal());
             assertEquals("contract",todos.page(1,1,true,reviewCtx).getRecords().get(0).getStageCode());
             assertEquals("intake",todos.page(2,1,true,reviewCtx).getRecords().get(0).getStageCode());
-            assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve(caseId,10L,null),reviewCtx));
-            verify(notifications,times(1)).sendContract(any(),any(),eq(ctx));
-            // 下一轮重传只能替换本轮草稿，上一轮提交的预审和正式文件仍然有效。
-            jdbc.update("UPDATE case_record SET case_status='contract_rejected',current_stage='contract' WHERE tenant_id=? AND id=?",tenant,caseId);
-            session.clearCache();
-            service.upload(contractUpload(caseId,12L,"preliminary"),file,ctx);
-            var newDraft=service.upload(contractUpload(caseId,13L,"preliminary"),file,ctx);
-            assertEquals(2,newDraft.getPreliminaryContracts().size());assertEquals(1,newDraft.getFormalContracts().size());
-            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND contract_status='effective' AND delete_flag=0",Integer.class,tenant,caseId));
-            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_stage_instance WHERE tenant_id=? AND case_id=? AND stage_code='contract'",Integer.class,tenant,caseId));
+            assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve(caseId,8L,null),reviewCtx));
             verify(notifications,times(1)).sendContract(any(),any(),eq(ctx));
         });
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=?",Integer.class,tenant,caseId));
@@ -861,28 +860,25 @@ class CasePersistenceIT {
                     + "VALUES(?,?,?,'退回重传合同案件','civil','personal','intake_approved','contract',7,'tester')",caseId,tenant,caseId.substring(0,16));
             jdbc.update("UPDATE case_record SET case_serial_no='N2611001' WHERE tenant_id=? AND id=?",tenant,caseId);
             jdbc.update("INSERT INTO case_user_relation(id,tenant_id,case_id,user_id,relation_type) VALUES(UUID(),?,?,'tester','lead_lawyer')",tenant,caseId);
-            var file=new MockMultipartFile("file","合同.pdf","application/pdf",new byte[]{1,2,3});
-            service.upload(contractUpload(caseId,7L,"preliminary"),file,ctx);
-            service.submit(new CaseContractRequest.Submit(caseId,8L),ctx);
-            var firstFormal=service.upload(contractUpload(caseId,9L,"formal"),file,reviewCtx).getFormalContracts().get(0);
+            var file=new MockMultipartFile("file","合同.pdf","application/pdf","%PDF-1.7\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            service.submit(new CaseContractRequest.Submit(caseId,7L),ctx);
+            var firstFormal=service.upload(contractUpload(caseId,8L,"formal"),file,reviewCtx).getFormalContracts().get(0);
             String historicalRelation=jdbc.queryForObject("SELECT file_relation_id FROM case_contract WHERE id=?",String.class,firstFormal.getId());
-            var rejected=service.reject(new CaseContractRequest.Reject(caseId,10L,"  请修改盖章条款  "),reviewCtx);
+            var rejected=service.reject(new CaseContractRequest.Reject(caseId,9L,"  请修改盖章条款  "),reviewCtx);
             assertFalse(rejected.isCanReject());assertFalse(rejected.isCanApprove());
             assertEquals("contract_rejected",records.selectById(caseId).getCaseStatus());
             assertEquals(0,todos.count(false,reviewCtx));assertEquals(1,todos.count(true,reviewCtx));
             assertEquals("rejected",todos.page(1,10,true,reviewCtx).getRecords().get(0).getStatus());
-            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND contract_status='rejected' AND review_user_id=? AND review_comment='请修改盖章条款' AND reviewed_at IS NOT NULL AND required_flag=0 AND delete_flag=0",
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND contract_status='rejected' AND review_user_id=? AND review_comment='请修改盖章条款' AND reviewed_at IS NOT NULL AND required_flag=0 AND delete_flag=0",
                     Integer.class,tenant,caseId,reviewer));
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_business_action WHERE tenant_id=? AND case_id=? AND action_code='contract_reject' AND action_status='rejected' AND remark='请修改盖章条款'",
                     Integer.class,tenant,caseId));
-            assertThrows(IllegalArgumentException.class,() -> service.reject(new CaseContractRequest.Reject(caseId,11L,"重复退回"),reviewCtx));
-            assertThrows(IllegalArgumentException.class,() -> service.submit(new CaseContractRequest.Submit(caseId,11L),ctx));
-            service.upload(contractUpload(caseId,11L,"preliminary"),file,ctx);
-            service.submit(new CaseContractRequest.Submit(caseId,12L),ctx);
+            assertThrows(IllegalArgumentException.class,() -> service.reject(new CaseContractRequest.Reject(caseId,10L,"重复退回"),reviewCtx));
+            service.submit(new CaseContractRequest.Submit(caseId,10L),ctx);
             // 上一轮已有正式文件不能让新轮次直接通过。
-            assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve(caseId,13L,null),reviewCtx));
+            assertThrows(IllegalArgumentException.class,() -> service.approve(new CaseContractRequest.Approve(caseId,11L,null),reviewCtx));
             assertTrue(service.detail(caseId,reviewCtx).isCanReject());
-            var currentFormal=service.upload(contractUpload(caseId,13L,"formal"),file,reviewCtx).getFormalContracts().get(0);
+            var currentFormal=service.upload(contractUpload(caseId,11L,"formal"),file,reviewCtx).getFormalContracts().get(0);
             String currentRelation=jdbc.queryForObject("SELECT file_relation_id FROM case_contract WHERE id=?",String.class,currentFormal.getId());
             String stageId=jdbc.queryForObject("SELECT id FROM case_stage_instance WHERE tenant_id=? AND case_id=? AND stage_code='contract' AND attempt_no=2",String.class,tenant,caseId);
             // 模拟旧版同一轮次追加过多份正式合同；查询仅展示最新，重传清理全部旧记录。
@@ -896,7 +892,7 @@ class CasePersistenceIT {
             var legacy=service.detail(caseId,reviewCtx);
             assertEquals(2,legacy.getFormalContracts().size());
             assertEquals(duplicate,legacy.getFormalContracts().stream().filter(contract -> contract.getContractVersion()==2).findFirst().orElseThrow().getId());
-            var replaced=service.upload(contractUpload(caseId,14L,"formal"),file,reviewCtx);
+            var replaced=service.upload(contractUpload(caseId,12L,"formal"),file,reviewCtx);
             assertEquals(2,replaced.getFormalContracts().size());assertTrue(replaced.isCanApprove());
             assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND contract_type='formal' AND contract_version=2 AND delete_flag=0",Integer.class,tenant,caseId));
             for (String id:List.of(currentFormal.getId(),duplicate)) {
@@ -908,14 +904,14 @@ class CasePersistenceIT {
             }
             assertEquals(0,jdbc.queryForObject("SELECT delete_flag FROM case_contract WHERE id=?",Integer.class,firstFormal.getId()));
             assertEquals(0,jdbc.queryForObject("SELECT delete_flag FROM sys_file_relation WHERE id=?",Integer.class,historicalRelation));
-            var completed=service.approve(new CaseContractRequest.Approve(caseId,15L,"已修正"),reviewCtx);
-            assertEquals(16L,completed.getRevision());assertFalse(completed.isCanReject());
+            var completed=service.approve(new CaseContractRequest.Approve(caseId,13L,"已修正"),reviewCtx);
+            assertEquals(14L,completed.getRevision());assertFalse(completed.isCanReject());
             assertEquals(0,todos.count(false,reviewCtx));assertEquals(2,todos.count(true,reviewCtx));
             assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM case_contract WHERE tenant_id=? AND case_id=? AND required_flag=1 AND delete_flag=0 AND contract_status NOT IN ('effective','terminated')",Integer.class,tenant,caseId));
             var lifecycle=new CaseLifecycleServiceImpl(access,intake,records,session.getMapper(CaseStageInstanceMapper.class),
-                    session.getMapper(CaseBusinessActionMapper.class),session.getMapper(CaseContractMapper.class),jdbc,
+                    session.getMapper(CaseBusinessActionMapper.class),mock(ICaseContractService.class),jdbc,
                     session.getMapper(CaseOpinionMapper.class),reviewAccess,notifications,mock(ICaseFileService.class));
-            var closing=lifecycle.action(new CaseLifecycleRequest.Action(caseId,16L,CaseRules.ACTION_CLOSURE_SUBMIT,"after-contract-rejection",null,null,null),ctx);
+            var closing=lifecycle.action(new CaseLifecycleRequest.Action(caseId,14L,CaseRules.ACTION_CLOSURE_SUBMIT,"after-contract-rejection",null,null,null),ctx);
             assertEquals(CaseRules.CLOSE_RISK_PENDING,closing.getCaseStatus());
             verify(notifications,times(2)).sendContract(any(),any(),eq(ctx));
             verify(notifications,times(2)).complete(any(),eq(reviewCtx));verify(minio,never()).deleteFile(anyString());

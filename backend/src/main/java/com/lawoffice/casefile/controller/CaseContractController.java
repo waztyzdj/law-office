@@ -29,14 +29,14 @@ public class CaseContractController {
 
     @PostMapping("/detail")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=Logical.OR)
-    @Operation(summary="查询案件预审合同、正式合同及可执行动作")
+    @Operation(summary="查询正式合同及可执行动作")
     public BaseResult<CaseContractDetailVO> detail(@Valid @RequestBody CaseRequest.Id request,HttpServletRequest http) {
         return BaseResult.success(contracts.detail(request.id(),RequestContextUtils.buildContext(http)));
     }
 
     @PostMapping(path="/upload",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=Logical.OR)
-    @Operation(summary="保存预审合同草稿或覆盖当前审核轮正式合同")
+    @Operation(summary="上传或替换当前审核轮的 PDF 正式合同")
     public BaseResult<CaseContractDetailVO> upload(@Valid @ModelAttribute CaseContractRequest.Upload request,
             @RequestPart("file") MultipartFile file,HttpServletRequest http) {
         return BaseResult.success(contracts.upload(request,file,RequestContextUtils.buildContext(http)));
@@ -44,7 +44,7 @@ public class CaseContractController {
 
     @PostMapping("/submit")
     @RequiresPermission(CaseRules.EDIT)
-    @Operation(summary="将预审合同草稿提交风控审核")
+    @Operation(summary="为退回或历史待提交的案件提交合同审核")
     public BaseResult<CaseContractDetailVO> submit(@Valid @RequestBody CaseContractRequest.Submit request,HttpServletRequest http) {
         return BaseResult.success(contracts.submit(request,RequestContextUtils.buildContext(http)));
     }

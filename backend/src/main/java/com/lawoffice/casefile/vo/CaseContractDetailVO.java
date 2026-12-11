@@ -9,9 +9,7 @@ import java.util.List;
 public class CaseContractDetailVO {
     private String caseId;
     private Long revision;
-    private List<ContractFile> preliminaryContracts;
     private List<ContractFile> formalContracts;
-    private boolean canUploadPreliminary;
     private boolean canSubmit;
     private boolean canUploadFormal;
     private boolean canApprove;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TableColumnsType } from 'ant-design-vue';
-import type { CaseContractDetail, CaseContractFile, CaseContractType } from '#/api/case/contract';
+import type { CaseContractDetail, CaseContractFile } from '#/api/case/contract';
 
 import { computed, h, nextTick, ref } from 'vue';
 import { DownloadOutlined, UploadOutlined } from '@ant-design/icons-vue';
@@ -20,7 +20,7 @@ const props = defineProps<{
   canApply: boolean;
 }>();
 const emit = defineEmits<{ changed: []; retry: []; busy: [busy: boolean]; apply: [contractId: string]; applications: [contractId: string] }>();
-const uploading = ref<CaseContractType>();
+const uploading = ref(false);
 const downloadingIds = ref<string[]>([]);
 const reviewing = ref(false);
 const approvalOpen = ref(false);
@@ -32,25 +32,11 @@ const comment = ref('');
 const locked = computed(() => props.disabled || props.loading || !!props.error || !!uploading.value || confirmingUpload.value || confirmingSubmission.value || reviewing.value || submitting.value);
 const canReview = computed(() => reviewResult.value === 'reject' ? props.detail?.canReject : props.detail?.canApprove);
 const replacingFormal = computed(() => props.detail?.formalContracts.some((file) => file.contractStatus === 'pending') ?? false);
-const sections = computed(() => [
-  { id: 'case-preliminary-contracts', title: '预审合同', type: 'preliminary' as const,
-    rows: (props.detail?.preliminaryContracts ?? []).map((file) => ({ ...file, key: file.id })),
-    canUpload: !props.readOnly && (props.detail?.canUploadPreliminary ?? false) },
-  { id: 'case-formal-contracts', title: '正式合同', type: 'formal' as const,
-    rows: (props.detail?.formalContracts ?? []).map((file) => ({ ...file, key: file.id })),
-    canUpload: !props.readOnly && (props.detail?.canUploadFormal ?? false) },
-]);
+const rows = computed(() => (props.detail?.formalContracts ?? []).map((file) => ({ ...file, key: file.id })));
 const statusLabels: Record<string, string> = {
   draft: '待提交', pending: '待审核', approved: '已通过', rejected: '已退回',
   changing: '变更中', terminating: '解除中', effective: '已生效', terminated: '已解除',
 };
-// 与文件服务的上传扩展名白名单保持一致，实际文件内容仍由服务端校验。
-const contractUploadExtensions = [
-  'avi', 'bmp', 'csv', 'doc', 'docx', 'dps', 'et', 'flv', 'gif', 'jpeg', 'jpg',
-  'md', 'mkv', 'mov', 'mp4', 'odp', 'ods', 'odt', 'pdf', 'png', 'ppt', 'pptx',
-  'rtf', 'txt', 'webp', 'wmv', 'wps', 'xls', 'xlsx',
-];
-const contractUploadAccept = contractUploadExtensions.map((extension) => `.${extension}`).join(',');
 const columns: TableColumnsType<CaseContractFile & { key: string }> = [
   { title: '编号', dataIndex: 'fileNo', width: 190, align: 'left', ellipsis: true },
   { title: '文件名称', dataIndex: 'fileName', width: 340, align: 'left', ellipsis: true },
@@ -62,7 +48,7 @@ const columns: TableColumnsType<CaseContractFile & { key: string }> = [
       ? 'success' : record.contractStatus === 'rejected' ? 'error' : 'processing' },
       () => statusLabels[record.contractStatus] || record.contractStatus) },
   { title: '操作', key: 'action', fixed: 'right', width: 190, align: 'center',
-    customRender: ({ record }) => record.contractType === 'formal' && ['approved', 'effective', 'terminated'].includes(record.contractStatus)
+    customRender: ({ record }) => ['approved', 'effective', 'terminated'].includes(record.contractStatus)
       ? h('div', { class: 'contract-row-actions' }, [
         ...(props.canApply && !props.readOnly ? [h(Button, { type: 'link', size: 'small', disabled: !record.fileId || locked.value,
           onClick: () => emit('apply', record.id) }, () => '申请合同')] : []),
@@ -75,20 +61,17 @@ const columns: TableColumnsType<CaseContractFile & { key: string }> = [
     }, { icon: () => h(DownloadOutlined), default: () => '下载' }) },
 ];
 
-async function handleUpload(file: File, contractType: CaseContractType) {
-  if (locked.value || !props.detail) return false;
-  const allowed = contractType === 'preliminary' ? props.detail.canUploadPreliminary : props.detail.canUploadFormal;
-  if (!allowed) return false;
-  const extension = file.name.split('.').pop()?.toLowerCase();
-  if (!extension || !contractUploadExtensions.includes(extension)) {
-    message.warning('该文件格式不支持上传，请选择文档、图片等支持的格式');
+async function handleUpload(file: File) {
+  if (locked.value || props.readOnly || !props.detail?.canUploadFormal) return false;
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    message.warning('请选择 PDF 格式的正式合同');
     return false;
   }
   if (file.size === 0 || file.size > 20 * 1024 * 1024) {
     message.warning(file.size === 0 ? '不能上传空文件' : '合同文件上限为 20 MB');
     return false;
   }
-  const replacing = contractType === 'formal' && replacingFormal.value;
+  const replacing = replacingFormal.value;
   if (replacing) {
     confirmingUpload.value = true;
     emit('busy', true);
@@ -112,15 +95,14 @@ async function handleUpload(file: File, contractType: CaseContractType) {
     await nextTick();
     if (locked.value || !props.detail?.canUploadFormal) return false;
   }
-  uploading.value = contractType;
+  uploading.value = true;
   emit('busy', true);
   try {
-    await uploadCaseContract({ caseId: props.detail.caseId, revision: props.detail.revision, contractType, file });
-    message.success(contractType === 'preliminary' ? '预审合同已保存，可重新上传覆盖；请点击右上角“提交预审合同”'
-      : replacing ? '正式合同已覆盖，本轮仅保留最新文件' : '正式合同已上传，可确认合同审核通过；重新上传将覆盖本轮文件');
+    await uploadCaseContract({ caseId: props.detail.caseId, revision: props.detail.revision, contractType: 'formal', file });
+    message.success(replacing ? '正式合同已覆盖' : '正式合同已上传，请确认合同审核结果');
     emit('changed');
   } finally {
-    uploading.value = undefined;
+    uploading.value = false;
     emit('busy', false);
   }
   return false;
@@ -152,8 +134,8 @@ function openSubmission() {
   if (locked.value || !props.detail?.canSubmit) return;
   confirmingSubmission.value = true;
   Modal.confirm({
-          title: '提交合同审核',
-          content: '确认提交本轮合同审核并发送给风控待办吗？预审合同可不上传。',
+    title: '提交风控审核',
+    content: '确认将本案提交给风控主管审核合同吗？',
     okText: '确认提交',
     cancelText: '取消',
     zIndex: 1100,
@@ -198,7 +180,7 @@ async function handleReview() {
     if (rejected) await rejectCaseContract(request);
     else await approveCaseContract({ ...request, comment: opinion || undefined });
     approvalOpen.value = false;
-    message.success(rejected ? '合同审核已退回，办理人可修改预审合同后重新提交' : '合同审核已通过，进入结案阶段');
+    message.success(rejected ? '合同审核已退回，主办律师可重新提交风控审核' : '合同审核已通过，进入结案审核阶段');
     emit('changed');
   } finally {
     reviewing.value = false;
@@ -209,21 +191,20 @@ defineExpose({ openApproval, openRejection, openSubmission });
 </script>
 
 <template>
-  <div id="case-contracts" class="contract-panel">
+  <div class="contract-panel">
     <CaseRelatedTable
-      v-for="section in sections" :id="section.id" :key="section.type" :title="section.title"
-      :rows="section.rows" :columns="columns" :loading="loading || uploading === section.type"
+      id="case-formal-contracts" title="正式合同"
+      :rows="rows" :columns="columns" :loading="loading || uploading"
       :error="error" :min-width="1150" @retry="emit('retry')"
     >
       <template #actions>
         <Upload
-          v-if="section.canUpload" :accept="contractUploadAccept" :show-upload-list="false" :disabled="locked"
-          :before-upload="(file) => handleUpload(file, section.type)"
+          v-if="!readOnly && detail?.canUploadFormal" accept=".pdf,application/pdf" :show-upload-list="false" :disabled="locked"
+          :before-upload="handleUpload"
         >
-          <Button type="primary" ghost :disabled="locked" :loading="uploading === section.type">
+          <Button type="primary" ghost :disabled="locked" :loading="uploading">
             <template #icon><UploadOutlined /></template>
-            {{ (section.type === 'preliminary' && section.rows.some((file) => file.contractStatus === 'draft'))
-              || (section.type === 'formal' && replacingFormal) ? `重新上传${section.title}` : `上传${section.title}` }}
+            {{ replacingFormal ? '重新上传正式合同（PDF）' : '上传正式合同（PDF）' }}
           </Button>
         </Upload>
       </template>
@@ -237,7 +218,7 @@ defineExpose({ openApproval, openRejection, openSubmission });
       @ok="handleReview"
     >
       <Alert :type="reviewResult === 'reject' ? 'warning' : 'info'" show-icon class="mb-4"
-        :message="reviewResult === 'reject' ? '退回后结束本轮合同审核，办理人可修改预审合同并重新提交。' : '确认正式合同已完成盖章。审核通过后完成合同阶段，进入结案阶段。'" />
+        :message="reviewResult === 'reject' ? '退回后结束本轮合同审核，主办律师可重新提交风控审核。' : '请确认正式合同已完成盖章。审核通过后，案件进入结案审核阶段。'" />
       <label for="case-contract-review-comment" class="contract-label">{{ reviewResult === 'reject' ? '退回原因（必填）' : '审核意见' }}</label>
       <Input.TextArea id="case-contract-review-comment" v-model:value="comment" :rows="4" :maxlength="2000" show-count
         :disabled="reviewing" :aria-required="reviewResult === 'reject'"

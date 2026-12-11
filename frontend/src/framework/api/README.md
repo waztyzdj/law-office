@@ -18,6 +18,8 @@ src/api/
 
 案件日志通过 `/case/lifecycle/detail` 的 `actionRecords[].transactionType` 区分财务操作，缺少关联流水的财务动作统一显示「财务操作」。
 
+案件详情通过 `/case/intake/detail` 读取收案时保存的案情、客户和收费信息。提交风控审核后，风控主管在合同审核待办中通过 `src/api/case/contract.ts` 上传正式合同 PDF 并审核。合同详情返回 `formalContracts`，上传、通过和退回分别依据 `canUploadFormal`、`canApprove` 和 `canReject`。主办律师为退回或历史待提交的合同发起审核时使用 `canSubmit`。
+
 ## 核心文件：base.api.ts
 
 `base.api.ts` 提供了基于后端 `BaseController` 的通用 CRUD API 工具类。

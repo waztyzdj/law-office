@@ -176,15 +176,7 @@ const canAdjust = computed(
 const caseNavItems = computed<CaseSectionNavItem[]>(() => [
   { key: 'case-detail', label: '案件基本信息' },
   ...(intakeApproved.value ? [
-    {
-      key: 'case-contracts',
-      label: '合同',
-      count: (contracts.value?.preliminaryContracts.length ?? 0) + (contracts.value?.formalContracts.length ?? 0),
-      children: [
-        { key: 'case-preliminary-contracts', label: '预审合同', count: contracts.value?.preliminaryContracts.length ?? 0 },
-        { key: 'case-formal-contracts', label: '正式合同', count: contracts.value?.formalContracts.length ?? 0 },
-      ],
-    },
+    { key: 'case-formal-contracts', label: '正式合同', count: contracts.value?.formalContracts.length ?? 0 },
     { key: 'case-letters', label: '函件', count: letterCount.value },
   ] : []),
   { key: 'case-parties', label: '当事人', count: detail.value?.parties.length || 0 },
@@ -244,7 +236,7 @@ const [Drawer, drawer] = useVbenDrawer({
 watch(intakeApproved, (approved) => {
   if (!approved) {
     tab.value = 'case';
-    if (['case-contracts', 'case-preliminary-contracts', 'case-formal-contracts', 'case-letters'].includes(activeSections.value.case)) {
+    if (['case-formal-contracts', 'case-letters'].includes(activeSections.value.case)) {
       activeSections.value.case = 'case-detail';
     }
   }
@@ -437,7 +429,7 @@ async function handleAction(action: CaseLifecycleAction) {
     confirmingSubmission.value = true;
     let confirmed = false;
     const confirmationMessage: Record<string, string> = {
-      intake_submit: '确认提交成案审核并发送给风控待办吗？',
+      intake_submit: '确认提交风控审核吗？提交后成案审核完成，风控主管将收到合同审核待办。',
       closure_submit: '确认提交结案审核并发送给风控待办吗？',
       archive_submit: '确认提交卷宗归档吗？',
     };
@@ -566,7 +558,7 @@ defineExpose({ open });
           v-if="!readOnly && contracts?.canSubmit" type="primary"
             :disabled="busy || loading || contractsFailed"
             @click="contractPanel?.openSubmission()"
-          >提交合同审核</Button>
+          >{{ row.caseStatus === 'contract_rejected' ? '重新提交风控审核' : '提交风控审核' }}</Button>
           <Button
           v-if="!readOnly && (contracts?.canUploadFormal || contracts?.canApprove)" type="primary"
             :disabled="busy || loading || contractsFailed || !contracts?.canApprove"
@@ -611,6 +603,8 @@ defineExpose({ open });
               <CaseDataSection id="case-detail" title="案件基本信息">
                 <CaseOverview
                   :detail="detail" :intake="intake" :intake-loading="loading" :intake-failed="intakeFailed"
+                  :show-intake-summary="!!(lifecycle?.canReviewIntake || contracts?.canUploadFormal || contracts?.canReject)"
+                  @retry-intake="load"
                   @show-parties="selectSection('case', 'case-parties')"
                 />
               </CaseDataSection>

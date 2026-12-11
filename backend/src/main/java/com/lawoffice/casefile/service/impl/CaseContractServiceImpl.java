@@ -21,6 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
 
@@ -29,6 +31,7 @@ import java.util.*;
 @RequiredArgsConstructor
 public class CaseContractServiceImpl implements ICaseContractService {
     private static final long MAX_FILE_SIZE=20L*1024*1024;
+    private static final byte[] PDF_HEADER="%PDF-".getBytes(StandardCharsets.US_ASCII);
     private final ICaseAccessService access;
     private final ICaseReviewAccessService reviewAccess;
     private final ISysFilesService files;
@@ -50,22 +53,12 @@ public class CaseContractServiceImpl implements ICaseContractService {
     @Transactional(rollbackFor=Exception.class)
     public CaseContractDetailVO upload(CaseContractRequest.Upload request,MultipartFile file,RequestContext context) {
         CaseRecord row=access.require(request.getCaseId(),context,true,request.getRevision());
-        boolean preliminary=CaseRules.CONTRACT_PRELIMINARY.equals(request.getContractType());
-        if (!preliminary && !CaseRules.CONTRACT_FORMAL.equals(request.getContractType())) {
-            throw new IllegalArgumentException("合同类型无效");
-        }
-        requireContractStage(row);
-        if (preliminary) {
-            requireUnsubmitted(row);
-        if (!canUploadPreliminary(row,context)) throw new IllegalArgumentException("仅本案主办律师可上传预审合同");
-        } else if (!reviewAccess.isRiskManager(context)) throw new IllegalArgumentException("仅风控主管可上传正式合同");
-        if (file==null || file.isEmpty() || file.getSize()>MAX_FILE_SIZE) {
-            throw new IllegalArgumentException("合同文件不能为空且不能超过20MB");
-        }
-        CaseStageInstance stage=preliminary ? null : pendingStage(row);
-        if (!preliminary && (!CaseRules.CONTRACT_PENDING.equals(row.getCaseStatus()) || stage==null)) {
-            throw new IllegalArgumentException("请先提交预审合同审核");
-        }
+        if (!CaseRules.CONTRACT_FORMAL.equals(request.getContractType())) throw new IllegalArgumentException("仅支持上传正式合同");
+        if (!reviewAccess.isRiskManager(context)) throw new IllegalArgumentException("仅风控主管可上传正式合同");
+        if (!CaseRules.CONTRACT_PENDING.equals(row.getCaseStatus())) throw new IllegalArgumentException("案件当前不在合同待审核阶段");
+        CaseStageInstance stage=pendingStage(row);
+        if (stage==null) throw new IllegalArgumentException("找不到待审核的合同提交记录");
+        validateFormalPdf(file);
         FileUploadReq upload=new FileUploadReq();upload.setBizType(CaseRules.BIZ_TYPE);
         upload.setBizId(row.getId());upload.setBizPurpose(CaseRules.CONTRACT_FILE_PURPOSE);
         String fileNo=numbers.allocateFileNumber(row,CaseRules.CONTRACT_FILE_PURPOSE);
@@ -76,16 +69,13 @@ public class CaseContractServiceImpl implements ICaseContractService {
         contract.setTenantId(row.getTenantId());contract.setCaseId(row.getId());
         String fileName=uploaded.getFileName();
         contract.setContractName(fileName!=null && fileName.length()>200 ? fileName.substring(0,200) : fileName);
-        contract.setContractType(request.getContractType());contract.setContractStatus(preliminary ? "draft" : "pending");
-        contract.setContractVersion(preliminary ? nextAttemptNo(row) : stage.getAttemptNo());contract.setFileRelationId(uploaded.getRelationId());
+        contract.setContractType(CaseRules.CONTRACT_FORMAL);contract.setContractStatus("pending");
+        contract.setContractVersion(stage.getAttemptNo());contract.setFileRelationId(uploaded.getRelationId());
         contract.setApplicantUserId(context.getUserId());contract.setApplicantName(reviewAccess.operatorName(context));
         contract.setAppliedAt(LocalDateTime.now());contract.setRequiredFlag(1);
-        if (preliminary) replaceContracts(row,draftContracts(row),context);
-        else replaceContracts(row,currentContracts(row,stage).stream()
-                .filter(previous -> CaseRules.CONTRACT_FORMAL.equals(previous.getContractType())).toList(),context);
+        replaceContracts(row,formalContracts(currentContracts(row,stage)),context);
         EntityFillUtils.fillAuditFields(contract,context,true);contracts.insert(contract);
-        recordAction(row,stage,contract.getId(),preliminary ? CaseRules.ACTION_CONTRACT_UPLOAD_PRELIMINARY
-                : CaseRules.ACTION_CONTRACT_UPLOAD_FORMAL,preliminary ? "created" : "submitted",null,context);
+        recordAction(row,stage,contract.getId(),CaseRules.ACTION_CONTRACT_UPLOAD_FORMAL,"submitted",null,context);
         row.setCurrentStage(CaseRules.STAGE_CONTRACT);
         updateCase(row,context);
         return buildDetail(row,context);
@@ -95,25 +85,21 @@ public class CaseContractServiceImpl implements ICaseContractService {
     @Transactional(rollbackFor=Exception.class)
     public CaseContractDetailVO submit(CaseContractRequest.Submit request,RequestContext context) {
         CaseRecord row=access.require(request.caseId(),context,true,request.revision());
-        requireUnsubmitted(row);
-        if (!canUploadPreliminary(row,context)) throw new IllegalArgumentException("仅本案主办律师可提交合同审核");
-        if (pendingStage(row)!=null) throw new IllegalArgumentException("案件已有待审核合同，请刷新");
-        Set<String> validRelationIds=activeRelationIds(row);
-        List<CaseContract> drafts=draftContracts(row).stream()
-                .filter(contract -> validRelationIds.contains(contract.getFileRelationId())).toList();
-        CaseStageInstance stage=createStage(row,context);
-        for (CaseContract contract:drafts) {
-            contract.setContractStatus("pending");contract.setContractVersion(stage.getAttemptNo());
-            EntityFillUtils.fillAuditFields(contract,context,false);contracts.updateById(contract);
-            recordAction(row,stage,contract.getId(),CaseRules.ACTION_CONTRACT_SUBMIT,"submitted",null,context);
-        }
-        if (drafts.isEmpty()) {
-            recordAction(row,stage,null,CaseRules.ACTION_CONTRACT_SUBMIT,"submitted",null,context);
-        }
-        notifications.sendContract(row,stage,context);
-        row.setCaseStatus(CaseRules.CONTRACT_PENDING);row.setCurrentStage(CaseRules.STAGE_CONTRACT);
+        if (!canStartReview(row)) throw new IllegalArgumentException("仅退回或历史待提交的合同可提交审核");
+        if (!canSubmit(row,context)) throw new IllegalArgumentException("仅本案主办律师可提交合同审核");
+        startReview(row,context);
         updateCase(row,context);
         return buildDetail(row,context);
+    }
+
+    @Override
+    public void startReview(CaseRecord row,RequestContext context) {
+        if (pendingStage(row)!=null) throw new IllegalArgumentException("案件已有待审核合同，请刷新");
+        CaseStageInstance stage=createStage(row,context);
+        recordAction(row,stage,null,CaseRules.ACTION_CONTRACT_SUBMIT,"submitted",null,context);
+        row.setCaseStatus(CaseRules.CONTRACT_PENDING);
+        row.setCurrentStage(CaseRules.STAGE_CONTRACT);
+        notifications.sendContract(row,stage,context);
     }
 
     @Override
@@ -125,11 +111,8 @@ public class CaseContractServiceImpl implements ICaseContractService {
         CaseStageInstance stage=pendingStage(row);
         if (stage==null) throw new IllegalArgumentException("找不到待审核的合同提交记录");
         List<CaseContract> current=currentContracts(row,stage);
-        Set<String> validRelationIds=new HashSet<>();
-        files.listFilesByBiz(CaseRules.BIZ_TYPE,row.getId()).forEach(file -> validRelationIds.add(file.getRelationId()));
-        if (current.stream().noneMatch(contract -> CaseRules.CONTRACT_FORMAL.equals(contract.getContractType())
-                && validRelationIds.contains(contract.getFileRelationId()))) {
-            throw new IllegalArgumentException("请先上传本次审核的正式合同，再通过审核");
+        if (!canApproveFiles(current,filesByRelation(row))) {
+            throw new IllegalArgumentException("请先上传本次审核的 PDF 正式合同，再通过审核");
         }
         LocalDateTime now=LocalDateTime.now();String name=reviewAccess.operatorName(context);
         for (CaseContract contract:current) {
@@ -174,44 +157,61 @@ public class CaseContractServiceImpl implements ICaseContractService {
         return buildDetail(row,context);
     }
 
-    /** 尚未完成的合同阶段允许追加文件，其他阶段禁止通过上传入口回退案件摘要。 */
-    private void requireContractStage(CaseRecord row) {
-        if (!Set.of(CaseRules.INTAKE_APPROVED,CaseRules.CONTRACT_PENDING,CaseRules.CONTRACT_REJECTED).contains(row.getCaseStatus())) {
-            throw new IllegalArgumentException("案件当前不在可上传合同的阶段");
+    /** 旧流程已通过收案或本轮已退回时，主办可以手动将案件送回风控。 */
+    private boolean canStartReview(CaseRecord row) {
+        return Set.of(CaseRules.INTAKE_APPROVED,CaseRules.CONTRACT_REJECTED).contains(row.getCaseStatus());
+    }
+
+    /** 浏览器可能以通用二进制类型上传，始终同时核对扩展名及 PDF 文件头。 */
+    private void validateFormalPdf(MultipartFile file) {
+        if (file==null || file.isEmpty() || file.getSize()>MAX_FILE_SIZE) {
+            throw new IllegalArgumentException("合同文件不能为空且不能超过20MB");
+        }
+        String mime=file.getContentType();
+        if (!hasPdfExtension(file.getOriginalFilename()) || (StringUtils.hasText(mime)
+                && !Set.of("application/pdf","application/octet-stream").contains(mime.split(";",2)[0].trim().toLowerCase(Locale.ROOT)))) {
+            throw new IllegalArgumentException("正式合同仅支持 PDF 格式");
+        }
+        try (var input=file.getInputStream()) {
+            if (!Arrays.equals(PDF_HEADER,input.readNBytes(PDF_HEADER.length))) {
+                throw new IllegalArgumentException("正式合同文件内容不是 PDF 格式");
+            }
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("无法读取正式合同，请重新上传",ex);
         }
     }
 
-    /** 提交后的预审材料固定，避免办理人在风控审核期间替换已下载的合同。 */
-    private void requireUnsubmitted(CaseRecord row) {
-        if (!Set.of(CaseRules.INTAKE_APPROVED,CaseRules.CONTRACT_REJECTED).contains(row.getCaseStatus())) {
-            throw new IllegalArgumentException("合同已提交或当前阶段不允许保存预审合同");
-        }
+    private boolean hasPdfExtension(String name) {
+        return "pdf".equalsIgnoreCase(StringUtils.getFilenameExtension(name));
     }
 
-    /** 仅替换尚未进入任何阶段实例的预审草稿，历史提交轮和正式合同均不受影响。 */
-    private List<CaseContract> draftContracts(CaseRecord row) {
-        return contracts.selectList(new LambdaQueryWrapper<CaseContract>()
-                .eq(CaseContract::getTenantId,row.getTenantId()).eq(CaseContract::getCaseId,row.getId())
-                .eq(CaseContract::getContractType,CaseRules.CONTRACT_PRELIMINARY).eq(CaseContract::getContractStatus,"draft")
-                .eq(CaseContract::getDeleteFlag,0)
-                .notExists("SELECT 1 FROM case_business_action a WHERE a.tenant_id=case_contract.tenant_id "
-                        + "AND a.case_id=case_contract.case_id AND a.related_type='contract' AND a.related_id=case_contract.id "
-                        + "AND a.stage_instance_id IS NOT NULL AND a.delete_flag=0"));
+    /** 旧流程遗留的非 PDF 或已失效的本轮文件需要替换后才能通过。 */
+    private boolean canApproveFiles(List<CaseContract> current,Map<String,FileUploadVO> byRelation) {
+        List<CaseContract> formal=formalContracts(current);
+        return !formal.isEmpty() && formal.stream().allMatch(contract -> {
+            FileUploadVO file=byRelation.get(contract.getFileRelationId());
+            return file!=null && hasPdfExtension(file.getFileName());
+        });
     }
 
-    /** 只解除调用方已限定的草稿或本轮正式关联，保留历史轮次与系统文件对象。 */
+    /** 历史审核轮可能另含已提交的预审材料，正式文件的核验和替换均按类型限定。 */
+    private List<CaseContract> formalContracts(List<CaseContract> current) {
+        return current.stream().filter(contract -> CaseRules.CONTRACT_FORMAL.equals(contract.getContractType())).toList();
+    }
+
+    /** 只解除本轮正式合同的关联，同时保留历史轮次与系统文件对象。 */
     private void replaceContracts(CaseRecord row,List<CaseContract> previousContracts,RequestContext context) {
-        Set<String> active=activeRelationIds(row);
+        Set<String> active=filesByRelation(row).keySet();
         for (CaseContract previous:previousContracts) {
             if (active.remove(previous.getFileRelationId())) files.unbindFile(context.getUsername(),previous.getFileRelationId());
             EntityFillUtils.fillDeleteFields(previous,context.getUsername());contracts.updateById(previous);
         }
     }
 
-    /** 只把本租户本案仍有效的文件关联作为可提交与可替换材料。 */
-    private Set<String> activeRelationIds(CaseRecord row) {
-        Set<String> result=new HashSet<>();
-        files.listFilesByBiz(CaseRules.BIZ_TYPE,row.getId()).forEach(file -> result.add(file.getRelationId()));
+    /** 根据本案有效的文件关联整理元数据，供审核校验、替换和详情展示使用。 */
+    private Map<String,FileUploadVO> filesByRelation(CaseRecord row) {
+        Map<String,FileUploadVO> result=new HashMap<>();
+        files.listFilesByBiz(CaseRules.BIZ_TYPE,row.getId()).forEach(file -> result.put(file.getRelationId(),file));
         return result;
     }
 
@@ -246,7 +246,7 @@ public class CaseContractServiceImpl implements ICaseContractService {
         return stage;
     }
 
-    /** 草稿预览版本与下一次提交阶段尝试保持一致，最终编号仍以提交时锁内结果为准。 */
+    /** 主记录锁内按最近一次合同尝试递增，保证退回重提拥有独立审核轮。 */
     private int nextAttemptNo(CaseRecord row) {
         CaseStageInstance previous=stages.selectOne(new LambdaQueryWrapper<CaseStageInstance>()
                 .eq(CaseStageInstance::getTenantId,row.getTenantId()).eq(CaseStageInstance::getCaseId,row.getId())
@@ -258,12 +258,12 @@ public class CaseContractServiceImpl implements ICaseContractService {
     /** 文件元数据一次读取并按关联ID组装；不把存储对象地址暴露给合同页面。 */
     private CaseContractDetailVO buildDetail(CaseRecord row,RequestContext context) {
         var result=new CaseContractDetailVO();result.setCaseId(row.getId());result.setRevision(row.getRevision());
-        Map<String,FileUploadVO> byRelation=new HashMap<>();
-        files.listFilesByBiz(CaseRules.BIZ_TYPE,row.getId()).forEach(file -> byRelation.put(file.getRelationId(),file));
-        List<CaseContractDetailVO.ContractFile> preliminary=new ArrayList<>(),formal=new ArrayList<>();
+        Map<String,FileUploadVO> byRelation=filesByRelation(row);
+        List<CaseContractDetailVO.ContractFile> formal=new ArrayList<>();
         Set<Integer> formalVersions=new HashSet<>();
         for (CaseContract contract:contracts.selectList(new LambdaQueryWrapper<CaseContract>()
                 .eq(CaseContract::getTenantId,row.getTenantId()).eq(CaseContract::getCaseId,row.getId())
+                .eq(CaseContract::getContractType,CaseRules.CONTRACT_FORMAL)
                 .eq(CaseContract::getDeleteFlag,0).orderByDesc(CaseContract::getAppliedAt).orderByDesc(CaseContract::getId))) {
             FileUploadVO file=byRelation.get(contract.getFileRelationId());
             var item=new CaseContractDetailVO.ContractFile();item.setId(contract.getId());
@@ -273,27 +273,23 @@ public class CaseContractServiceImpl implements ICaseContractService {
             item.setApplicantName(contract.getApplicantName());item.setAppliedAt(contract.getAppliedAt());
             item.setContractType(contract.getContractType());item.setContractStatus(contract.getContractStatus());
             item.setContractVersion(contract.getContractVersion());
-            if (CaseRules.CONTRACT_PRELIMINARY.equals(contract.getContractType())) preliminary.add(item);
             // 兼容旧轮次曾追加多份正式合同的数据；按上传时间仅展示本轮最新文件。
-            if (CaseRules.CONTRACT_FORMAL.equals(contract.getContractType()) && formalVersions.add(contract.getContractVersion())) formal.add(item);
+            if (formalVersions.add(contract.getContractVersion())) formal.add(item);
         }
-        result.setPreliminaryContracts(preliminary);result.setFormalContracts(formal);
-        boolean uploading=Set.of(CaseRules.INTAKE_APPROVED,CaseRules.CONTRACT_REJECTED).contains(row.getCaseStatus());
-        result.setCanUploadPreliminary(uploading && canUploadPreliminary(row,context));
-        result.setCanSubmit(result.isCanUploadPreliminary() && pendingStage(row)==null);
+        result.setFormalContracts(formal);
+        result.setCanSubmit(canStartReview(row) && canSubmit(row,context) && pendingStage(row)==null);
         CaseStageInstance pending=CaseRules.CONTRACT_PENDING.equals(row.getCaseStatus()) ? pendingStage(row) : null;
         result.setCanUploadFormal(pending!=null && reviewAccess.isRiskManager(context));
         result.setCanReject(result.isCanUploadFormal());
         if (result.isCanUploadFormal()) {
             List<CaseContract> current=currentContracts(row,pending);
-            result.setCanApprove(current.stream().anyMatch(contract -> CaseRules.CONTRACT_FORMAL.equals(contract.getContractType())
-                    && byRelation.containsKey(contract.getFileRelationId())));
+            result.setCanApprove(canApproveFiles(current,byRelation));
         }
         return result;
     }
 
-    /** 预审材料仅由具备案件编辑权限的本案主办律师维护。 */
-    private boolean canUploadPreliminary(CaseRecord row,RequestContext context) {
+    /** 合同退回或历史案件补提交要求本案主办身份和案件编辑权限。 */
+    private boolean canSubmit(CaseRecord row,RequestContext context) {
         if (users.getUserPermissionsInCurrentTenant(context.getUserId()).stream()
                 .noneMatch(permission -> CaseRules.EDIT.equals(permission.getPerms()))) return false;
         try { access.requireHandler(row,context);return true; }
@@ -316,7 +312,7 @@ public class CaseContractServiceImpl implements ICaseContractService {
     private void recordAction(CaseRecord row,CaseStageInstance stage,String contractId,String code,String status,
                               String comment,RequestContext context) {
         var action=new CaseBusinessAction();action.setId(IdWorker.getIdStr());action.setTenantId(row.getTenantId());
-        action.setCaseId(row.getId());action.setStageInstanceId(stage==null ? null : stage.getId());action.setStageCode(CaseRules.STAGE_CONTRACT);
+        action.setCaseId(row.getId());action.setStageInstanceId(stage.getId());action.setStageCode(CaseRules.STAGE_CONTRACT);
         action.setActionCode(code);action.setActionStatus(status);action.setRelatedType("contract");action.setRelatedId(contractId);
         action.setOperatorUserId(context.getUserId());action.setOperatorName(reviewAccess.operatorName(context));
         action.setOperatedAt(LocalDateTime.now());action.setRemark(comment);EntityFillUtils.fillAuditFields(action,context,true);

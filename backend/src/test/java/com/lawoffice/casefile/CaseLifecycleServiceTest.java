@@ -10,7 +10,7 @@ import com.lawoffice.casefile.entity.CaseRecord;
 import com.lawoffice.casefile.entity.CaseStageInstance;
 import com.lawoffice.casefile.entity.CaseOpinion;
 import com.lawoffice.casefile.mapper.CaseBusinessActionMapper;
-import com.lawoffice.casefile.mapper.CaseContractMapper;
+import com.lawoffice.casefile.service.ICaseContractService;
 import com.lawoffice.casefile.mapper.CaseRecordMapper;
 import com.lawoffice.casefile.mapper.CaseStageInstanceMapper;
 import com.lawoffice.casefile.mapper.CaseOpinionMapper;
@@ -40,7 +40,7 @@ class CaseLifecycleServiceTest {
     private final CaseRecordMapper records = mock(CaseRecordMapper.class);
     private final CaseStageInstanceMapper stages = mock(CaseStageInstanceMapper.class);
     private final CaseBusinessActionMapper actions = mock(CaseBusinessActionMapper.class);
-    private final CaseContractMapper contracts = mock(CaseContractMapper.class);
+    private final ICaseContractService contracts = mock(ICaseContractService.class);
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final CaseOpinionMapper opinions=mock(CaseOpinionMapper.class);
     private final ICaseReviewAccessService reviewAccess=mock(ICaseReviewAccessService.class);
@@ -69,6 +69,11 @@ class CaseLifecycleServiceTest {
         when(access.require("case-a", context, false, null)).thenReturn(draft);
         when(access.require("case-a", context, true, null)).thenReturn(draft);
         when(access.require("case-a", context, true, 7L)).thenReturn(draft);
+        doAnswer(call -> {
+            draft.setCaseStatus(CaseRules.CONTRACT_PENDING);
+            draft.setCurrentStage(CaseRules.STAGE_CONTRACT);
+            return null;
+        }).when(contracts).startReview(draft,context);
     }
 
     @Test
@@ -129,14 +134,14 @@ class CaseLifecycleServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void shouldCreateReviewStageOnlyWhenIntakeSubmissionSucceeds() {
+    void shouldCompleteIntakeAndStartContractReviewInOneSubmission() {
         when(records.update(isNull(), any(Wrapper.class))).thenReturn(1);
         when(reviewAccess.operatorName(context)).thenReturn("王律师");
 
         var result = service.action(submitRequest(), context);
 
-        assertEquals(CaseRules.REVIEW, result.getCaseStatus());
-        assertEquals(CaseRules.STAGE_INTAKE, result.getCurrentStage());
+        assertEquals(CaseRules.CONTRACT_PENDING, result.getCaseStatus());
+        assertEquals(CaseRules.STAGE_CONTRACT, result.getCurrentStage());
         assertEquals(8L, result.getRevision());
         var stage = ArgumentCaptor.forClass(CaseStageInstance.class);
         var order = inOrder(intake, stages, records);
@@ -147,15 +152,17 @@ class CaseLifecycleServiceTest {
         assertEquals("tenant-a", stage.getValue().getTenantId());
         assertEquals("case-a", stage.getValue().getCaseId());
         assertEquals(CaseRules.STAGE_INTAKE, stage.getValue().getStageCode());
-        assertEquals("pending", stage.getValue().getStageStatus());
+        assertEquals("approved", stage.getValue().getStageStatus());
         assertEquals(1, stage.getValue().getAttemptNo());
         var action = ArgumentCaptor.forClass(CaseBusinessAction.class);
         verify(actions).insert(action.capture());
-        assertEquals("submitted", action.getValue().getActionStatus());
+        assertEquals(CaseRules.ACTION_INTAKE_SUBMIT, action.getValue().getActionCode());
+        assertEquals("completed", action.getValue().getActionStatus());
         assertEquals("王律师", action.getValue().getOperatorName());
         assertEquals(context.getUserId(), action.getValue().getOperatorUserId());
         assertEquals(stage.getValue().getId(), action.getValue().getStageInstanceId());
-        verify(notifications).send(draft,stage.getValue(),context);
+        verify(contracts).startReview(draft,context);
+        verify(notifications,never()).send(any(),any(),any());
     }
 
     @Test
@@ -371,7 +378,8 @@ class CaseLifecycleServiceTest {
 
         var result=service.review(new CaseLifecycleRequest.Review("case-a",7L,"approve","核查通过"),context);
 
-        assertEquals(CaseRules.INTAKE_APPROVED,result.getCaseStatus());
+        assertEquals(CaseRules.CONTRACT_PENDING,result.getCaseStatus());
+        verify(contracts).startReview(draft,context);
         assertEquals(CaseRules.STAGE_CONTRACT,result.getCurrentStage());
         assertEquals(8L,result.getRevision());
         assertEquals("approved",pending.getStageStatus());

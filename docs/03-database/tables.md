@@ -36,7 +36,7 @@
 | `case_intake_client` | `client_party_id`、`client_name_snapshot`、`phone`、`email`、`address` | 选定本案有效委托人，保存客户名称快照及联系方式。 |
 | `case_intake_fee` | `fee_method`、`target_amount`、`cumulative_receivable`、`supplement` | 收费方式、标的与应收金额及补充说明；金额为非负的 `decimal(15,2)`。 |
 
-收案保存由案件服务事务写入三表，案件仍为 `draft`；另行提交风控审核后，写入 `case_stage_instance` 待审尝试并将 `case_record.case_status` 更新为 `risk_review`。风控审核通过后变为 `intake_approved`，不通过变为 `intake_rejected`，由办理人修改后重新提交；不创建审批中心流程。已有旧案件库先执行 `sql/案件收案信息升级.sql`，再执行 `sql/case_lifecycle_workbench_upgrade.sql`。
+收案保存将三组资料写入上列三表，案件仍为 `draft`。主办律师提交风控审核后，同一事务记录 `intake/approved` 和 `contract/pending` 两个阶段实例，案件更新为 `case_status=contract_pending`、`current_stage=contract`。风控主管的共享待办关联本轮合同阶段实例。
 
 ## 结案资料
 
@@ -52,11 +52,11 @@
 
 ## 合同阶段已有表的使用
 
-合同上传和审核复用已有 `case_contract`，不新增表或字段。`contract_type` 区分 `preliminary`（预审）和 `formal`（正式），`file_relation_id` 关联案件文件；未提交预审为 `draft`，`contract_version` 预分配下一轮合同尝试序号。重复上传时仅软删当前未提交的预审记录，通过系统文件服务解除旧案件关联，保留文件对象及已提交历史。
+正式合同保存在 `case_contract` 中，`contract_type=formal`，`file_relation_id` 指向本案 PDF 文件关联，`contract_version` 为本轮合同阶段尝试序号。旧 `preliminary` 记录保留作历史数据。
 
-手动点击“提交预审合同”并确认后才创建 `case_stage_instance` 的 `contract/pending` 尝试，并通过 `case_business_action.stage_instance_id`、`related_id` 将有效预审关联到本轮；案件变为 `contract_pending`，不允许再次覆盖预审。风控主管上传正式合同并确认后，当前轮合同生效、阶段变为 `approved`，案件为 `contract_effective` 且 `current_stage=closing`。文件实体及关联仍使用 `sys_files`、`sys_file_relation`（`biz_type=case`、`biz_id=案件ID`、`biz_purpose=contract`）。
+风控主管上传正式合同后，`case_business_action.stage_instance_id`、`related_id` 将合同关联到本轮阶段。审核通过后，正式合同生效，合同阶段置为 `approved`，案件为 `contract_effective` 且 `current_stage=closing`。文件关联使用 `sys_file_relation`（`biz_type=case`、`biz_id=案件ID`、`biz_purpose=contract`）。
 
-每轮仅保留一份有效正式合同，重传时仅软删本轮旧正式 `case_contract` 记录、解除其 `sys_file_relation`，保留共享文件实体和其他审核轮。退回复用 `rejected` 状态：当前阶段实例及本轮合同均标记为 `rejected`，案件为 `contract_rejected`、`current_stage=contract`，阶段记录保存审核人姓名、时间及退回原因，业务动作记录 `contract_reject`。本轮共享待办结束；重新上传并手动提交时创建下一轮阶段和合同关联，历史被退回轮保留，不覆盖或复用为新轮有效材料。上述约束由案件服务在锁定案件并核对 `revision` 后按阶段动作关联执行，不新增表、字段或授权。
+每轮仅保留一份有效正式合同，重传时仅软删本轮旧正式 `case_contract` 记录、解除其 `sys_file_relation`，保留共享文件实体和其他审核轮。退回复用 `rejected` 状态：当前阶段实例及本轮合同均标记为 `rejected`，案件为 `contract_rejected`、`current_stage=contract`，阶段记录保存审核人姓名、时间及退回原因，业务动作记录 `contract_reject`。本轮共享待办结束；主办律师重新提交后创建下一轮待审阶段，风控主管在新一轮上传正式合同，历史被退回轮保留，不覆盖或复用为新轮有效材料。上述约束由案件服务在锁定案件并核对 `revision` 后按阶段动作关联执行，不新增表、字段或授权。
 
 合同退回时，本轮合同记录的 `required_flag` 设为 `0`，保留审核历史；下一轮新上传合同仍为 `1`，避免旧退回记录阻止后续结案。
 

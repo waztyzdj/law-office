@@ -48,7 +48,7 @@ public class CaseRiskNotificationServiceImpl implements ICaseRiskNotificationSer
         SendMessageReq request=new SendMessageReq();
         String title=(contract ? "合同风控审核待办：" : closure ? "结案审核待办：" : "案件风控审核待办：")+row.getCaseNo();
         request.setTitle(title.length()>200 ? title.substring(0,200) : title);
-        request.setContent("案件“"+row.getCaseTitle()+"”"+(contract ? "已提交合同审核，请下载预审合同盖章并上传正式合同后审核。"
+        request.setContent("案件“"+row.getCaseTitle()+"”"+(contract ? "已提交风控审核，请核对收案资料，上传 PDF 正式合同并审核。"
                 : closure ? "已提交结案审核，请打开案件详情审核结案资料。" : "已提交风控审核，请打开案件详情进行审核。"));
         request.setContentType(MessageConstants.CONTENT_TYPE_TEXT);
         request.setMessageType(MessageConstants.MESSAGE_TYPE_TODO);
