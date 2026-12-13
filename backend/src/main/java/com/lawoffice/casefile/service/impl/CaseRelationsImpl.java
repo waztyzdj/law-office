@@ -11,16 +11,13 @@ import org.springframework.jdbc.core.namedparam.*;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import java.util.*;
-import java.time.DateTimeException;
-import java.time.LocalDate;
+import com.lawoffice.util.IdentityCardUtils;
 import java.util.stream.Collectors;
 import static com.lawoffice.casefile.constant.CaseRules.*;
 
 @Service
 @RequiredArgsConstructor
 public class CaseRelationsImpl implements ICaseRelations {
-    private static final int[] ID_CARD_WEIGHTS = {7,9,10,5,8,4,2,1,6,3,7,9,10,5,8,4,2};
-    private static final char[] ID_CARD_CHECKS = {'1','0','X','9','8','7','6','5','4','3','2'};
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate named;
 
@@ -95,12 +92,14 @@ public class CaseRelationsImpl implements ICaseRelations {
                         unified_social_credit_code,create_by,create_time) VALUES(?,?,?,?,?,?,?,?,?,NOW())
                         """,pid,tenant,id,p.partyType(),partyName,idType,idNo,creditCode,actor);
             } else {
-                // 编辑详情不回传证件原文，字段省略时保留原值。切换主体类型时清除不适用的识别信息。
+                // 编辑详情只返回脱敏号码；先按旧证件类型决定能否沿用，再写入新类型。
                 jdbc.update("""
-                        UPDATE case_party SET party_type=?,party_name=?,id_type=?,id_no=IF(?='person',COALESCE(?,id_no),NULL),
+                        UPDATE case_party SET party_type=?,party_name=?,
+                        id_no=IF(?='person',COALESCE(?,IF(BINARY id_type=? OR (BINARY id_type IN ('id_card','身份证','居民身份证') AND ?),id_no,NULL)),NULL),
+                        id_type=?,
                         unified_social_credit_code=IF(?='person',NULL,COALESCE(?,unified_social_credit_code)),update_by=?,update_time=NOW()
                         WHERE id=? AND tenant_id=? AND case_id=?
-                        """,p.partyType(),partyName,idType,p.partyType(),idNo,p.partyType(),creditCode,actor,pid,tenant,id);
+                        """,p.partyType(),partyName,p.partyType(),idNo,idType,isIdentityCardType(idType),idType,p.partyType(),creditCode,actor,pid,tenant,id);
             }
             retained.add(pid);
             int restored=jdbc.update("""
@@ -138,36 +137,8 @@ public class CaseRelationsImpl implements ICaseRelations {
                 : StringUtils.hasText(idNo) || StringUtils.hasText(idType))
             throw new IllegalArgumentException("证件信息与主体类型不符");
         if ("person".equals(p.partyType()) && StringUtils.hasText(idNo) && isIdentityCardType(idType)
-                && !isValidChineseIdentityNumber(idNo))
+                && !IdentityCardUtils.isValid(idNo))
             throw new IllegalArgumentException("身份证号码格式不正确");
-    }
-
-    /** 对非空身份证号校验日期与校验位，兼容15位旧证号码。 */
-    private boolean isValidChineseIdentityNumber(String value) {
-        String normalized = value.trim().toUpperCase(Locale.ROOT);
-        String identityNumber = normalized;
-        if (normalized.matches("\\d{15}")) {
-            String base = normalized.substring(0, 6) + "19" + normalized.substring(6);
-            identityNumber = base + identityCheckCharacter(base);
-        }
-        if (!identityNumber.matches("\\d{17}[\\dX]")) return false;
-        try {
-            LocalDate.of(Integer.parseInt(identityNumber.substring(6, 10)),
-                    Integer.parseInt(identityNumber.substring(10, 12)),
-                    Integer.parseInt(identityNumber.substring(12, 14)));
-        } catch (DateTimeException | NumberFormatException ex) {
-            return false;
-        }
-        return identityNumber.charAt(17) == identityCheckCharacter(identityNumber.substring(0, 17));
-    }
-
-    /** 计算居民身份证的模11校验位。 */
-    private char identityCheckCharacter(String first17) {
-        int weightedSum = 0;
-        for (int index = 0; index < ID_CARD_WEIGHTS.length; index++) {
-            weightedSum += Character.digit(first17.charAt(index), 10) * ID_CARD_WEIGHTS[index];
-        }
-        return ID_CARD_CHECKS[weightedSum % ID_CARD_CHECKS.length];
     }
 
     private boolean isIdentityCardType(String idType) {

@@ -17,4 +17,7 @@ public interface ICaseApplicationNotificationService {
 
     /** 确认或拒绝后完成该分配人员的待办动作。 */
     void completeAllocationConsent(CaseInvoiceAllocation allocation, RequestContext context);
+
+    /** 分配异议退回后通知本案主办律师调整，消息导航绑定原申请。 */
+    void sendAllocationAdjustment(CaseRecord row, String invoiceId, String leadUserId, RequestContext context);
 }

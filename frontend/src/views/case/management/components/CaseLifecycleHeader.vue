@@ -111,19 +111,24 @@ function actionIcon(actionCode: string) {
         </div>
       </div>
       <div class="header-actions" aria-label="案件操作">
-        <Button
-          v-for="action in orderedActions"
-          :key="action.actionCode"
-          type="primary"
-          :ghost="businessActionOrder.includes(action.actionCode) && action.actionCode !== 'closure_submit'"
-          :disabled="busy || !action.enabled"
-          :loading="busy && action.actionCode === 'case_export'"
-          @click="emit('action', action)"
-        >
-          <template #icon><component :is="actionIcon(action.actionCode)" /></template>
-          {{ action.title }}
-        </Button>
+        <template v-for="action in orderedActions" :key="action.actionCode">
+          <Button
+            type="primary"
+            :ghost="businessActionOrder.includes(action.actionCode) && action.actionCode !== 'closure_submit'"
+            :disabled="busy || !action.enabled"
+            :loading="busy && action.actionCode === 'case_export'"
+            @click="emit('action', action)"
+          >
+            <template #icon><component :is="actionIcon(action.actionCode)" /></template>
+            {{ action.title }}
+          </Button>
+          <slot v-if="action.actionCode === 'invoice_apply'" name="after-invoice-apply" />
+        </template>
         <slot name="actions" />
+        <slot
+          v-if="!orderedActions.some((action) => action.actionCode === 'invoice_apply')"
+          name="after-invoice-apply"
+        />
       </div>
     </div>
     <Divider class="header-divider" />

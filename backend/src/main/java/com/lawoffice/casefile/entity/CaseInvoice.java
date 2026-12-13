@@ -41,6 +41,8 @@ public class CaseInvoice extends BaseTenantEntity {
     private String detailAddress;
     private String postalCode;
     private String financeRemark;
+    private String receiptIds;
+    private BigDecimal retentionRatio;
     private String invoiceStatus;
     private Long revision;
     private String reviewerUserId;

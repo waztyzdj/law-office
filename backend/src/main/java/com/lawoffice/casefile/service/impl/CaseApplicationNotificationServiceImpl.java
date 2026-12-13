@@ -72,6 +72,7 @@ public class CaseApplicationNotificationServiceImpl implements ICaseApplicationN
                 || !java.util.Objects.equals(row.getId(),allocation.getCaseId())) {
             throw new IllegalArgumentException("发票分配与当前租户案件不匹配");
         }
+        if ("lead_lawyer".equals(allocation.getSubjectType()) || !"pending".equals(allocation.getConsentStatus())) return;
         SendMessageReq request=new SendMessageReq();
         String title="发票分配确认："+row.getCaseNo();
         request.setTitle(title.length()>200 ? title.substring(0,200) : title);
@@ -94,6 +95,27 @@ public class CaseApplicationNotificationServiceImpl implements ICaseApplicationN
                 .eq(SysMessageAction::getBizType,"case_invoice_allocation").eq(SysMessageAction::getBizId,allocation.getId())
                 .eq(SysMessageAction::getDeleteFlag,0).set(SysMessageAction::getActionName,"查看分配")
                 .set(SysMessageAction::getUpdateBy,context.getUsername()).set(SysMessageAction::getUpdateTime,LocalDateTime.now()));
+    }
+
+    @Override
+    public void sendAllocationAdjustment(CaseRecord row, String invoiceId, String leadUserId, RequestContext context) {
+        if (row == null || !java.util.Objects.equals(row.getTenantId(), context.getTenantId())
+                || !org.springframework.util.StringUtils.hasText(leadUserId)) {
+            throw new IllegalArgumentException("发票退回缺少有效的主办律师");
+        }
+        SendMessageReq request = new SendMessageReq();
+        String title = "发票分配退回：" + row.getCaseNo();
+        request.setTitle(title.length() > 200 ? title.substring(0, 200) : title);
+        request.setContent("案件“" + row.getCaseTitle() + "”的发票分配有人不同意，请调整分配后重新提交。");
+        request.setContentType(MessageConstants.CONTENT_TYPE_TEXT);
+        request.setMessageType(MessageConstants.MESSAGE_TYPE_TODO);
+        request.setPriority(MessageConstants.PRIORITY_NORMAL);
+        request.setReceiverIds(List.of(leadUserId));
+        MessageActionReq action = buildAction(row, CaseApplicationRules.INVOICE_BIZ_TYPE, invoiceId,
+                CaseApplicationRules.REQUEST_INVOICE);
+        action.setActionName("调整分配");
+        request.setActions(List.of(action));
+        messages.sendMessage(request, context.getUsername());
     }
 
     /** 导航仅允许系统定义的申请类型，禁止调用方传入任意路由。 */

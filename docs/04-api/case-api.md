@@ -11,15 +11,17 @@
 | `POST /case/contract/application/review` | `{id, revision, result, comment?}` | 当前租户 `fengkong` 风控主管审核待审获取申请；`revision` 为申请自身版本，结果为 `approve/reject`。通过后为 `approved`，不通过为 `rejected`。 |
 | `POST /case/contract/application/address/save` | `{caseId, recipientName, recipientPhone, province, city, district, detailAddress, postalCode?, defaultFlag?}` | 具备案件编辑权限的办理人或本租户管理员可新增或更新自己的快递地址；地址按租户和用户隔离，合同、函件与发票共用。 |
 | `GET /case/contract/application/download/{applicationId}` | 路径参数 `applicationId` | 仅本人 `approved` 获取申请可下载；逐次核对案件可见范围、所选正式合同和文件关联是否有效后返回文件流。合同签章审核通过不能替代获取申请审核。 |
-| `POST /case/finance/detail` | `{id}` | 返回财务汇总、流水、发票、案件版本及 `canSubmitReceipt/canSubmitAdjustment/canSubmitTransaction`。收支填报能力仅当前租户财务主管可用。受限财务视图返回本案发票和当前用户 ID，供页面展示本人分配，汇总数值为空，收支列表为空。单条流水的 `canEdit/canDelete` 由财务主管维护；新建记录保存即生效，不生成审核待办。 |
+| `POST /case/finance/detail` | `{id}` | 返回财务汇总、流水、发票、案件版本及 `canSubmitReceipt/canSubmitAdjustment/canSubmitTransaction`。完整财务视图的 `invoices[].allocatedReceiptAmount` 为该票已被收费占用的原始金额，单位为元。收支填报能力仅当前租户财务主管可用。受限财务视图返回本案发票和当前用户 ID，供页面展示本人分配，汇总数值为空，收支列表为空。单条流水的 `canEdit/canDelete` 由服务端按财务主管权限、案件状态及开票情况计算，已开票明细均返回 `false`。新建记录保存即生效，不生成审核待办。 |
 | `POST /case/finance/receipt/submit` | `{caseId, revision, feeType, amount, idempotencyKey, remark?}` | 兼容旧版收费填报请求，服务端按财务主管权限校验并直接保存生效，不生成审核待办。金额最多两位小数，并受案件可收余额限制。 |
 | `POST /case/finance/receipt/confirm` | `{caseId, revision, transactionId}` | 仅兼容历史待确认收费记录；新建收支明细保存时已直接生效，不调用该接口。 |
-| `POST /case/finance/transaction/submit` | `{caseId, revision, transactionType, amount, feeType?, counterpartyName?, accountNumberSnapshot?, bankName?, occurredAt?, paymentMethod?, invoiceStatus?, invoiceId?, voidAmount?, reserveFlag?, reserveAmount?, approvalReference?, refundReason?, idempotencyKey, remark?}` | 仅当前租户财务主管可新增收费、退费、退票或退票退费明细。该接口名称为兼容既有调用保留，调用后直接保存生效，不生成待办。`transactionType` 为 `receipt/refund/invoice_void/invoice_refund`。纯退票不涉及付款方/收款方名称。可提供业务发生时间；未提供时按保存时间记录。收费和退费可选关联本案已审核或已开具发票，发票卡按关联收支流水汇总已收金额。 |
-| `POST /case/finance/transaction/update` | `{caseId, revision, transactionId, amount, feeType?, counterpartyName?, accountNumberSnapshot?, bankName?, occurredAt?, paymentMethod?, invoiceStatus?, invoiceId?, voidAmount?, reserveFlag?, reserveAmount?, approvalReference?, refundReason?, remark?}` | 仅当前租户财务主管可修改收支明细，保存后立即生效并更新汇总；修改日志记录发生变化的字段及前后值。 |
-| `POST /case/finance/transaction/delete` | `{caseId, revision, transactionId}` | 仅当前租户财务主管可删除收支明细，按案件版本校验并软删除。 |
+| `POST /case/finance/transaction/submit` | `{caseId, revision, transactionType, amount, feeType?, counterpartyName?, accountNumberSnapshot?, bankName?, occurredAt?, paymentMethod?, invoiceStatus?, invoiceId?, voidAmount?, reserveFlag?, reserveAmount?, approvalReference?, refundReason?, idempotencyKey, remark?}` | 仅当前租户财务主管可新增收费、退费、退票或退票退费明细。该接口名称为兼容既有调用保留，调用后直接保存生效，不生成待办。`transactionType` 为 `receipt/refund/invoice_void/invoice_refund`。纯退票不涉及付款方/收款方名称。可提供业务发生时间，未提供时按保存时间记录。收费已开票时必须关联本案已审核或已开具发票，未开票时清空发票关联。退费可选关联发票。发票卡按关联收支流水汇总已收金额。 |
+| `POST /case/finance/transaction/update` | `{caseId, revision, transactionId, amount, feeType?, counterpartyName?, accountNumberSnapshot?, bankName?, occurredAt?, paymentMethod?, invoiceStatus?, invoiceId?, voidAmount?, reserveFlag?, reserveAmount?, approvalReference?, refundReason?, remark?}` | 仅当前租户财务主管可修改收支明细，已开票明细拒绝修改，按已保存的开票情况校验。保存后立即生效并更新汇总，修改日志记录发生变化的字段及前后值。收费编辑沿用新增的开票关联与金额规则，计算剩余额度时排除当前收费原金额。 |
+| `POST /case/finance/transaction/delete` | `{caseId, revision, transactionId}` | 仅当前租户财务主管可删除收支明细，已开票明细拒绝删除，按已保存的开票情况和案件版本校验并软删除。 |
 | `POST /case/finance/transaction/review` | `{caseId, revision, transactionId, result: approve|reject, comment?}` | 仅供历史遗留待审核记录兼容；新建和编辑的四类收支明细不调用审核接口。 |
 | `POST /case/finance/transaction/complete` | `{caseId, revision, transactionId, occurredAt}` | 仅供历史遗留待结算退款记录兼容；新保存的退款和退票退费已按录入信息完成结算并即时计入汇总。 |
-| `POST /case/finance/reserve/complete` | `{caseId, revision, allocationId, amount, occurredAt, remark?}` | 仅当前租户财务主管可登记某笔发票分配的实际预留款支付。服务端校验支付金额不超过该分配尚未支付的预留款，追加 `reserve_payment` 审计流水并更新个人分配及案件已付预留汇总；不进入收费、退费、退票或退票退费审核列表。 |
+| `POST /case/finance/reserve/complete` | `{caseId, revision, allocationId, amount, occurredAt, reserveFlag?, idempotencyKey?, remark?}` | 仅当前租户财务主管可为已审核发票分配人员多次登记支付。reserveFlag 为 true 表示预留款，省略时兼容为 true，为 false 表示普通款。服务端串行校验对应可付余额，保存 reserve_payment 或 allocation_payment 流水。idempotencyKey 用于重试去重。 |
+
+收费的 `invoiceStatus` 取 `unissued`（未开票）或 `issued`（已开票）。`issued` 必须提供 `invoiceId`，`unissued` 会显式清空已有关联。兼容历史调用省略状态时，服务端按是否提供发票 ID 推断开票情况。已保存为 `issued` 的收支明细禁止编辑和删除，历史收费开票情况为空且已关联发票时同样执行该限制。关联收费的原始金额合计不能超过发票金额，待确认、待审核和已批准收费均占用额度，历史 `transactionStatus=pending/confirmed` 且审批状态为空的收费沿用相同规则，已取消、已驳回和已删除收费不占用。退款不释放收费关联额度。服务端在案件锁内使用当前读校验剩余额度，阻止并发超额关联。被待审核发票申请预占的收费须先完成原申请审核，才能手动关联其他已开票发票。
 
 `case_export` 通过生命周期接口记录导出动作。前端用案件详情、收案资料和财务汇总生成 A4 预览，点击「打印」打开浏览器打印对话框。
 
@@ -67,17 +69,23 @@
 
 | 方法与路径 | 请求体 | 说明 |
 | --- | --- | --- |
-| `POST /case/finance/invoice/options` | `{ "id": "案件ID" }` | 直接校验当前用户可申请权限，允许时返回可开票委托人、有效合同和案件版本，不返回 `canApply`；不可申请时拒绝请求。完整证件号仅在具备案件编辑权限且属于本案办理人或当前租户管理员时返回；个人返回身份证号，机构返回统一社会信用代码（现有主体资料中保存的税务识别号）。 |
-| `POST /case/finance/invoice/apply` | `{ "caseId": "案件ID", "revision": 3, "partyId": "委托人ID", "generalTaxpayer": true, "contactAddress": "联系地址", "contactPhone": "联系电话", "amount": 1000, "serviceItem": "律师费", "quantity": 1, "allocationMode": "ratio", "allocations": [{"subjectId": "成员用户ID", "ratio": 100}], "paid": false, "collectionMethod": "courier", "recipientName": "收件人", "recipientPhone": "手机号", "province": "省", "city": "市", "district": "区", "detailAddress": "详细地址" }` | 保存 `pending` 发票申请及分配快照、推进案件版本并记录关联业务动作，推送每位分配人的确认待办及消息。所有分配人员同意后才推送当前租户财务主管审核待办及消息。比例模式合计必须为 100%，金额模式合计必须等于发票金额；金额精确到分，比例精确至四位小数。成员须为本案主办律师、协办律师或律助。 |
+| `POST /case/finance/invoice/options` | `{ "id": "案件ID" }` | 直接校验当前用户可申请权限，允许时返回可开票委托人、有效合同、未关联发票的已完成收费 unlinkedReceipts（id/amount/counterpartyName/occurredAt）和案件版本，不返回 `canApply`；不可申请时拒绝请求。完整证件号仅在具备案件编辑权限且属于本案办理人或当前租户管理员时返回；个人返回身份证号，机构返回统一社会信用代码（现有主体资料中保存的税务识别号）。 |
+| `POST /case/finance/invoice/review/options` | `{id: "发票申请ID"}` | 仅当前租户财务主管可查询审核可选的本案有效合同和未关联发票收费；与申请人使用的 `/options` 分离，不返回委托人证件信息。 |
+| `POST /case/finance/invoice/apply` | `{ "caseId": "案件ID", "revision": 3, "partyId": "委托人ID", "generalTaxpayer": true, "contactAddress": "联系地址", "contactPhone": "联系电话", "amount": 1000, "serviceItem": "律师费", "quantity": 1, "allocationMode": "ratio", "allocations": [{"subjectId": "成员用户ID", "ratio": 100}], "paid": false, "collectionMethod": "courier", "recipientName": "收件人", "recipientPhone": "手机号", "province": "省", "city": "市", "district": "区", "detailAddress": "详细地址" }` | 保存 `pending` 发票申请及分配快照、推进案件版本并记录关联业务动作，主办律师自动同意，向其他分配人推送确认待办及消息。其他人员全部同意后推送财务主管审核待办，只有主办律师时直接推送财务审核。比例模式合计必须为 100%，金额模式合计必须等于发票金额；金额精确到分，比例精确至四位小数。成员须为本案主办律师、协办律师或律助。 |
 | `POST /case/finance/invoice/list` | `{ "id": "案件ID" }` | 查询当前用户可见案件的有效发票申请；证件号不在申请记录列表返回。每条记录返回 `canEditIssueInfo`，仅当前租户财务主管对审核通过或已开票记录得到 `true`。 |
-| `POST /case/finance/invoice/detail` | `{id}` | 按发票申请 ID 返回申请资料、审核快照、申请版本、`canReview` 和 `canEditIssueInfo`，供统一记录抽屉查看/审核或登记开票信息。完整 `identityNumber` 仅返回给申请人本人或当前租户财务主管；其他有案件查看权的人员不返回该字段。 |
-| `POST /case/finance/invoice/review` | `multipart/form-data`：`id`、`revision`、`result`、`comment?`、`invoiceNumber?`、`ticketType?`、`issuedAt?`、文件 part `file?` | 当前租户财务主管审核待审发票，校验发票自身版本。`approve` 时必须提供 `invoiceNumber`、`ticketType`、`issuedAt` 和文件 part `file`，且须待所有分配人同意；开票信息、文件关联与审核状态在同一事务保存，成功后置 `issued` 并计入累计开票。发票文件仅主办律师及财务主管可下载。`ticketType` 取 `personal` 或 `company`。`reject` 置 `rejected`，拒绝意见必填，不要求开票信息或文件。 |
+| `POST /case/finance/invoice/detail` | `{id}` | 按发票申请 ID 返回申请资料、审核快照、申请版本、`canReview`、`canEditIssueInfo` 和 `canResubmitAllocation`，供统一记录抽屉查看/审核、登记开票信息或调整分配。完整 `identityNumber` 仅返回给申请人本人或当前租户财务主管；其他有案件查看权的人员不返回该字段。 |
+| `POST /case/finance/invoice/review` | `multipart/form-data`：`id`、`revision`、`result`、`comment?`、`invoiceNumber?`、`ticketType?`、`issuedAt?`、申请可选资料及重复字段 `receiptIds`、文件 part `file?` | 当前租户财务主管审核待审发票，校验发票自身版本。`approve` 时必须提供 `invoiceNumber`、`ticketType`、`issuedAt` 和文件 part `file`，且须待其他分配人全部同意；开票信息、收费关联、预留款计提、文件关联与审核状态在同一事务保存，成功后置 `issued` 并计入累计开票。发票文件仅主办律师及财务主管可下载。`ticketType` 取 `personal` 或 `company`。`reject` 置 `rejected`，拒绝意见必填，不要求开票信息或文件。 |
 | `GET /case/finance/invoice/download/{id}` | `id` 为发票申请 ID | 仅主办律师或当前租户财务主管可下载已审核通过的发票附件；下载前再次校验案件和发票状态。 |
 | `POST /case/finance/invoice/issue` | JSON `{id, revision, invoiceNumber, ticketType, issuedAt}` 或包含相同字段和可选文件 `file` 的 `multipart/form-data` | 仅当前租户财务主管可为历史 `approved` 发票补录，或更正 `issued` 发票的开票信息。发票号码、票据类型及开票时间必填，`ticketType` 取 `personal` 或 `company`；校验发票申请版本及当前租户发票号码唯一性，推进案件版本并记录业务审计。传入 `file` 时补传或替换当前电子发票，支持 PDF、PNG、JPG、JPEG，单文件上限 20 MB。省略 `file` 时保留原附件。 |
-| `POST /case/finance/invoice/allocation/confirm` | `{id, result: agreed|rejected, comment?}` | 仅本人可确认属于自己的分配比例/金额；拒绝时意见必填。只返回当前用户有权看到的分配信息。 |
+| `POST /case/finance/invoice/allocation/confirm` | `{id, result: agreed\|rejected, comment?}` | 仅本人可确认属于自己的分配比例/金额，拒绝时意见必填。任一人拒绝即将发票置为 `rejected` 并推进申请版本，取消该发票全部分配确认及财务审核待办并结束相应消息动作，向主办律师发送调整分配待办及消息。只返回当前用户有权看到的分配信息。 |
+| `POST /case/finance/invoice/allocation/resubmit` | `{id, revision, allocationMode, allocations: [{subjectId, ratio?, amount?}]}` | 具备 `case:edit` 的本案主办律师在案件允许申请发票时调整退回申请的分配，`id` 为原发票申请 ID，`revision` 为发票自身版本。要求申请为 `rejected` 且当前有效分配中存在 `rejected`，按本案有效成员和原发票金额校验分配合计，重新校验原选收费的可用性。在案件锁及同一事务内软删旧轮分配、生成新 ID 的分配记录，原申请恢复 `pending` 并推进版本。主办律师自动同意，其他人员重新确认，全部同意后进入财务审核，旧轮确认结果、拒绝意见及本人已办保留。 |
 | `POST /case/finance/invoice/address/save` | `{ "caseId": "案件ID", "recipientName": "收件人", "recipientPhone": "13800000000", "province": "省", "city": "市", "district": "区", "detailAddress": "详细地址", "defaultFlag": true }` | 新增或更新当前用户在当前租户内的快递地址。设为默认时会清除该用户其它地址的默认标记；地址列表随 options 接口返回。 |
 
-申请扩展字段包括 `unit`、`specification`、`payer`、`paidAt`、`email`、`contractId`、`pickupLocation`、`postalCode`、`remark` 和 `financeRemark`。`collectionMethod` 为 `pickup` 或 `courier`。已缴款时 `payer/paidAt` 必填，`paidAt` 为 `YYYY-MM-DD` 日期字符串；新建申请的状态为 `pending`，发票类型依据一般纳税人选项保存为 `special` 或 `normal`。`allocationMode` 为 `ratio` 或 `amount` 并保存在发票申请，分配项为 `{subjectId, ratio? , amount?}`，成员信息由 options 返回。财务主管可查询完整分配。对仅以协办律师、律师助理或业务员身份查看本案的人员，财务详情、发票列表和发票详情均按当前用户 ID 筛选 `allocations`，返回本人的 `allocationRatio` 和 `allocationAmount`。没有本人分配的发票仍可查看，`allocations` 为空数组。
+申请扩展字段包括 `unit`、`specification`、`payer`、`paidAt`、`email`、`contractId`、`pickupLocation`、`postalCode`、`remark` 和 `financeRemark`。`collectionMethod` 为 `pickup` 或 `courier`。`paid/payer/paidAt/email/contractId/collectionMethod/pickupLocation` 均选填，财务审核时可补填，付款日期为 `YYYY-MM-DD`。审核的 multipart 请求省略值为 `null` 或 `undefined` 的可选字段，`paid=false` 正常传递，`receiptIds` 空数组使用空字符串字段明确清空关联收费选择。`paid=true` 时可通过 `receiptIds` 多选本案未关联发票的已完成收费，申请只保存选择，审核通过时再校验并原子关联；收费已被其他发票关联时整笔审核回滚。新建申请的状态为 `pending`，发票类型依据一般纳税人选项保存为 `special` 或 `normal`。`allocationMode` 为 `ratio` 或 `amount` 并保存在发票申请，分配项为 `{subjectId, ratio? , amount?}`，成员信息由 options 返回。财务主管可查询完整分配。对仅以协办律师、律师助理或业务员身份查看本案的人员，财务详情、发票列表和发票详情均按当前用户 ID 筛选 `allocations`，返回本人的 `allocationRatio` 和 `allocationAmount`。没有本人分配的发票仍可查看，`allocations` 为空数组。
+
+发票返回 retentionRatio 及 canRegisterPayment。分配返回 payableTotal/reservePayable/paidTotal/reservePaid 和 payments 支付记录，单条支付包括 id/amount/reserveFlag/occurredAt/operatorName/remark。已付总额含普通款与预留款。受限人员仍仅返回本人分配和支付记录。审核通过时按租户 RetentionRatio 配置快照计算应付预留款，初始比例0，0.1表示10%，历史已审核金额保留。
+
+`canResubmitAllocation` 仅在当前用户具备 `case:edit`、是本案主办律师、案件允许申请发票、申请状态为 `rejected` 且当前有效分配含拒绝记录时返回 `true`。重提采用原发票金额，比例模式合计为 100%，金额模式合计为原发票金额。
 
 三类申请提交携带案件 `revision`，审核请求的 `revision` 则来自申请详情。统一审核结果为 `approve/reject`，意见最多 2000 字，`reject` 时 trim 后必填。记录返回 `reviewerUserId/reviewerName/reviewedAt/reviewComment`、`revision` 和服务端计算的 `canReview`。首位主管在事务及版本校验下处理后结束共享待办，已办归实际审核人；其他主管不能覆盖已处理结果。合同下载额外返回并校验 `canDownload`，案件附件、文档中心、共享与通用文件内容接口不能绕过本人已通过获取申请的约束。
 
@@ -119,6 +127,8 @@
 生命周期详情还返回 `lawyerInsight`（可空的律师心得）和 `canEditClosureMaterials`（当前用户是否可维护结案附件及心得）。六类附件与心得均选填，结案提交不检查其数量或内容。结案中的正式合同只展示既有有效正式合同，继续执行原合同获取申请授权，不能从结案入口重新上传、移除或绕过获取限制。
 
 待办、已办、工作台和站内消息的案件目标均为 `/case/management`，以 `caseId` 定位案件；申请和财务交易均使用 `requestType` 与 `requestId` 打开对应记录抽屉，旧财务链接继续兼容 `tab=finance` 和 `receiptId`。阶段和申请的 `bizId` 均不能作为案件 ID。审核或确认后刷新原页面任务、申请记录和相关计数。
+
+发票分配退回后的主办律师调整事项使用 `stageCode=invoice_allocation_adjustment`、`status=pending`、`requestType=invoice`，`requestId` 为原发票申请 ID。从待办或消息打开原申请详情后，依据 `canResubmitAllocation` 展示调整分配及重新提交入口。重提后结束本轮调整待办和消息动作。
 
 主管仍需具备 `case:view` 或 `case:edit`。风控主管可查看当前租户待审案件及本人已审核、已填写意见的案件；财务主管按当前租户角色名称“财务主管”识别，可查看本租户案件并维护财务意见。`reject` 必须填写退回意见；通过未填写意见时保存为“同意”。两类意见不能由另一类主管角色代填。
 
@@ -192,7 +202,7 @@
 
 案件列表、详情与保存结果的案件记录另返回只读 `caseSerialNo`，格式为 `N` + 两位年份 + 两位月份 + 三位流水，例如 `N2612001`。首次保存时按当前租户、上海自然月跨案件类型递增，不替代 `caseNo`。新建表单自动生成提示，保存后只读回显；请求结构不接受流水号修改。月度流水达到 999 后返回业务校验错误，删除不回收。
 
-案件名称由服务端生成并忽略请求中的 `caseTitle`：刑事案件使用 `犯罪嫌疑人涉嫌“案由”`，民事案件使用 `委托人名称与利益相对方名称案由案`，行政、仲裁案件使用 `委托人名称与利益相对方名称案由`，法律顾问案件使用 `委托人名称法律顾问`；非诉和投标入库将必填 `projectName` 同时作为案件名称，前端隐藏案件名称输入。刑事、民事、行政、仲裁必须选择本租户启用案由，非诉必须选择项目类型。草稿保存时所有案件必须至少有一名委托人和一名利益相对方，刑事案件还必须有一名犯罪嫌疑人。个人当事人选择身份证证件类型且填写号码时，前后端均校验出生日期和校验位，兼容15位旧号码；号码未填写或证件类型为“其他”时不按身份证规则校验。
+案件名称由服务端生成并忽略请求中的 `caseTitle`：刑事案件使用 `犯罪嫌疑人涉嫌“案由”`，民事案件使用 `委托人名称与利益相对方名称案由案`，行政、仲裁案件使用 `委托人名称与利益相对方名称案由`，法律顾问案件使用 `委托人名称法律顾问`；非诉和投标入库将必填 `projectName` 同时作为案件名称，前端隐藏案件名称输入。刑事、民事、行政、仲裁必须选择本租户启用案由，非诉必须选择项目类型。草稿保存时所有案件必须至少有一名委托人和一名利益相对方，刑事案件还必须有一名犯罪嫌疑人。个人当事人选择身份证证件类型且填写号码时，手工录入和 Excel 导入均校验省级地址码和出生日期，拒绝未来日期，18 位号码还须通过校验位检查，兼容 15 位旧号码；号码未填写或证件类型为“其他”时不按身份证规则校验。编辑时切换证件类型且未填写新号码，会清除旧号码。个人委托人开票必须填写通过相同校验的身份证号，机构开票填写税务登记号。
 
 ## 合同
 

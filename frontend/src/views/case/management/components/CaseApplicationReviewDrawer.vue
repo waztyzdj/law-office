@@ -10,10 +10,13 @@ import type {
   CaseFinanceTransaction,
   CaseFinanceTransactionType,
   CaseInvoiceAllocation,
+  CaseInvoiceAddress,
+  CaseInvoiceReviewOptions,
+  CaseInvoiceSupplement,
 } from "#/api/case/finance";
 
 import { computed, reactive, ref } from "vue";
-import { UploadOutlined } from "@ant-design/icons-vue";
+import { PlusOutlined, UploadOutlined } from "@ant-design/icons-vue";
 import { useVbenDrawer } from "@vben/common-ui";
 import { downloadFileFromBlob } from "@vben/utils";
 import {
@@ -22,8 +25,10 @@ import {
   DatePicker,
   Descriptions,
   DescriptionsItem,
+  Form,
   FormItem,
   Input,
+  Radio,
   Select,
   Spin,
   Tag,
@@ -44,10 +49,15 @@ import {
   confirmCaseInvoiceAllocation,
   downloadCaseInvoice,
   getCaseFinance,
+  getCaseInvoiceReviewOptions,
+  resubmitCaseInvoiceAllocation,
   reviewCaseFinanceTransaction,
+  saveCaseInvoiceAddress,
 } from "#/api/case/finance";
 import { invoiceAllocationRoles } from "../constants";
 import { formatLetterContent } from "../letter";
+import CaseInvoiceAllocationAdjustmentForm from "./CaseInvoiceAllocationAdjustmentForm.vue";
+import CaseInvoiceSupplementForm from "./CaseInvoiceSupplementForm.vue";
 
 type ReviewType = CaseApplicationType | CaseFinanceTransactionType;
 interface ReviewItem {
@@ -91,7 +101,12 @@ const fileName = ref("");
 const items = ref<ReviewItem[]>([]);
 const reviewItems = ref<ReviewItem[]>([]);
 const allocationRows = ref<CaseInvoiceAllocation[]>([]);
+const allocationReturned = computed(() => status.value === "rejected");
 const canConfirmAllocation = ref(false);
+const canResubmitAllocation = ref(false);
+const allocationMode = ref<"ratio" | "amount">("ratio");
+const invoiceAmount = ref(0);
+const allocationAdjustmentForm = ref<InstanceType<typeof CaseInvoiceAllocationAdjustmentForm>>();
 const comment = ref("");
 const invoiceIssue = reactive<{
   invoiceNumber: string;
@@ -99,10 +114,25 @@ const invoiceIssue = reactive<{
   issuedAt: string | undefined;
 }>({ invoiceNumber: "", ticketType: undefined, issuedAt: undefined });
 const invoiceFile = ref<File>();
+const invoiceSupplement = ref<CaseInvoiceSupplement>({});
+const invoiceOptions = ref<CaseInvoiceReviewOptions>();
+const reviewAddressOpened = ref(false);
+const savingReviewAddress = ref(false);
+const selectedReviewAddressId = ref<string>();
+const invoiceAddressSnapshot = ref<CaseInvoiceAddress>();
+const showInvoiceAddressSnapshot = ref(false);
+const reviewAddressDraft = reactive<CaseInvoiceAddress>(emptyReviewAddress());
+const supplementForm = ref<InstanceType<typeof CaseInvoiceSupplementForm>>();
 const loading = ref(false);
 const failed = ref(false);
 const submitting = ref(false);
 const downloading = ref(false);
+const reviewAddresses = computed(() => {
+  const addresses = invoiceOptions.value?.addresses ?? [];
+  return showInvoiceAddressSnapshot.value && invoiceAddressSnapshot.value
+    ? [{ ...invoiceAddressSnapshot.value, id: "__invoice_snapshot__", defaultFlag: false }, ...addresses]
+    : addresses;
+});
 let invocation = 0;
 const financeStatus = computed(() => {
   const transaction = financeTransaction.value;
@@ -158,9 +188,13 @@ const statusLabel = computed(() => {
     ) return "待退款";
     return "待处理";
   }
-  return type.value === "invoice" && status.value === "issued"
-    ? "已开票"
-    : applicationStatusLabels[status.value] || status.value;
+  if (type.value === "invoice") {
+    if (status.value === "issued") return "已开票";
+    if (status.value === "rejected") return "已退回";
+  }
+  return status.value
+    ? applicationStatusLabels[status.value] || "未知"
+    : "";
 });
 const canReviewInvoice = computed(
   () => type.value === "invoice" && canReview.value,
@@ -170,11 +204,148 @@ const [Drawer, drawer] = useVbenDrawer({
   class: "w-full md:w-[50vw]! md:max-w-none!",
   closeOnClickModal: true,
   showConfirmButton: false,
+  onBeforeClose: () => !reviewAddressOpened.value && !savingReviewAddress.value,
   onOpenChange: (open) => {
     if (!open) invocation++;
   },
 });
+const [AddressDrawer, addressDrawer] = useVbenDrawer({
+  zIndex: props.zIndex + 100,
+  class: "w-full md:w-[50vw]! md:max-w-none!",
+  confirmText: "保存",
+  closeOnClickModal: true,
+  onConfirm: handleReviewAddressSave,
+  onOpenChange: (open) => {
+    reviewAddressOpened.value = open;
+  },
+});
 const dateTime = (value?: string) => value?.replace("T", " ");
+const invoiceAddressSnapshotId = "__invoice_snapshot__";
+function emptyReviewAddress(): CaseInvoiceAddress {
+  return {
+    id: undefined,
+    recipientName: "",
+    recipientPhone: "",
+    province: "",
+    city: "",
+    district: "",
+    detailAddress: "",
+    postalCode: "",
+    defaultFlag: false,
+  };
+}
+function reviewAddressSummary(address: CaseInvoiceAddress) {
+  return [address.province, address.city, address.district, address.detailAddress]
+    .filter(Boolean)
+    .join(" ");
+}
+function copyReviewAddressToSupplement(address: CaseInvoiceAddress) {
+  invoiceSupplement.value = {
+    ...invoiceSupplement.value,
+    recipientName: address.recipientName,
+    recipientPhone: address.recipientPhone,
+    province: address.province,
+    city: address.city,
+    district: address.district,
+    detailAddress: address.detailAddress,
+    postalCode: address.postalCode,
+  };
+}
+function initializeReviewAddress(row: CaseInvoiceApplicationDetail) {
+  const snapshot = {
+    ...emptyReviewAddress(),
+    recipientName: row.recipientName ?? "",
+    recipientPhone: row.recipientPhone ?? "",
+    province: row.province ?? "",
+    city: row.city ?? "",
+    district: row.district ?? "",
+    detailAddress: row.detailAddress ?? "",
+    postalCode: row.postalCode ?? "",
+  };
+  const hasSnapshot = [
+    snapshot.recipientName,
+    snapshot.recipientPhone,
+    snapshot.province,
+    snapshot.city,
+    snapshot.district,
+    snapshot.detailAddress,
+    snapshot.postalCode,
+  ].some((value) => value.trim());
+  invoiceAddressSnapshot.value = hasSnapshot ? snapshot : undefined;
+  const matchingAddress = hasSnapshot
+    ? invoiceOptions.value?.addresses.find((address) =>
+        address.recipientName === snapshot.recipientName
+        && address.recipientPhone === snapshot.recipientPhone
+        && address.province === snapshot.province
+        && address.city === snapshot.city
+        && address.district === snapshot.district
+        && address.detailAddress === snapshot.detailAddress
+        && (address.postalCode ?? "") === snapshot.postalCode)
+    : undefined;
+  showInvoiceAddressSnapshot.value = hasSnapshot && !matchingAddress;
+  selectedReviewAddressId.value = matchingAddress?.id
+    ?? (hasSnapshot ? invoiceAddressSnapshotId : undefined);
+  if (matchingAddress) copyReviewAddressToSupplement(matchingAddress);
+}
+function handleReviewAddressSelect(value: unknown) {
+  const id = typeof value === "string" || typeof value === "number" ? String(value) : undefined;
+  selectedReviewAddressId.value = id;
+  const selected = reviewAddresses.value.find((address) => address.id === id);
+  if (selected) copyReviewAddressToSupplement(selected);
+}
+function handleReviewAddressOpen(createNew = false) {
+  const selected = reviewAddresses.value.find((address) => address.id === selectedReviewAddressId.value);
+  const editingSavedAddress = !createNew && Boolean(selected?.id && selected.id !== invoiceAddressSnapshotId);
+  const draft = createNew ? emptyReviewAddress() : selected ? { ...selected } : emptyReviewAddress();
+  if (!editingSavedAddress) draft.id = undefined;
+  Object.assign(reviewAddressDraft, draft);
+  addressDrawer.setState({ title: createNew ? "新增地址" : "修改地址" }).open();
+}
+async function handleReviewAddressSave() {
+  if (savingReviewAddress.value) return;
+  const phone = reviewAddressDraft.recipientPhone.trim();
+  if (!reviewAddressDraft.recipientName.trim() || !/^1\d{10}$/.test(phone)
+    || !reviewAddressDraft.province.trim() || !reviewAddressDraft.city.trim()
+    || !reviewAddressDraft.district.trim() || !reviewAddressDraft.detailAddress.trim()) {
+    message.warning("请完整填写收件人、手机号、省市区和详细地址");
+    return;
+  }
+  savingReviewAddress.value = true;
+  drawer.lock();
+  addressDrawer.lock();
+  emit("busy", true);
+  try {
+    const saved = await saveCaseInvoiceAddress({
+      ...reviewAddressDraft,
+      caseId: caseId.value,
+      recipientName: reviewAddressDraft.recipientName.trim(),
+      recipientPhone: phone,
+      province: reviewAddressDraft.province.trim(),
+      city: reviewAddressDraft.city.trim(),
+      district: reviewAddressDraft.district.trim(),
+      detailAddress: reviewAddressDraft.detailAddress.trim(),
+      postalCode: reviewAddressDraft.postalCode?.trim(),
+    });
+    if (invoiceOptions.value) {
+      const addresses = invoiceOptions.value.addresses
+        .filter((address) => address.id !== saved.id)
+        .map((address) => saved.defaultFlag ? { ...address, defaultFlag: false } : address);
+      invoiceOptions.value = { ...invoiceOptions.value, addresses: [saved, ...addresses] };
+    }
+    invoiceAddressSnapshot.value = undefined;
+    showInvoiceAddressSnapshot.value = false;
+    selectedReviewAddressId.value = saved.id;
+    copyReviewAddressToSupplement(saved);
+    await addressDrawer.close();
+  } catch {
+    message.error("快递地址保存失败，请重试");
+  } finally {
+    addressDrawer.unlock();
+    drawer.unlock();
+    savingReviewAddress.value = false;
+    emit("busy", false);
+  }
+}
 function formatAmount(value?: number | string | null) {
   if (value == null || (typeof value === "string" && !value.trim())) return "";
   const amount = Number(value);
@@ -183,7 +354,7 @@ function formatAmount(value?: number | string | null) {
 function ticketTypeLabel(value?: string) {
   if (value === "personal") return "个人";
   if (["company", "enterprise", "unit"].includes(value ?? "")) return "单位";
-  return value ?? "";
+  return "未知";
 }
 function invoiceIssueFields():
   | Required<
@@ -230,7 +401,12 @@ async function load() {
   canReview.value = false;
   canDownload.value = false;
   canConfirmAllocation.value = false;
+  canResubmitAllocation.value = false;
   allocationRows.value = [];
+  invoiceOptions.value = undefined;
+  selectedReviewAddressId.value = undefined;
+  invoiceAddressSnapshot.value = undefined;
+  showInvoiceAddressSnapshot.value = false;
   try {
     if (isFinanceReviewType(type.value)) {
       const finance = await getCaseFinance(caseId.value);
@@ -268,7 +444,12 @@ async function load() {
           ? [
               {
                 label: "费用类型",
-                value: row.feeType === "lawyer_fee" ? "律师费" : row.feeType,
+                value:
+                  row.feeType === "lawyer_fee"
+                    ? "律师费"
+                    : row.feeType
+                      ? "其他"
+                      : "",
               },
             ]
           : []),
@@ -407,9 +588,36 @@ async function load() {
             ? "company"
             : undefined;
       invoiceIssue.issuedAt = row.issuedAt?.replace("T", " ") || undefined;
+      invoiceSupplement.value = {
+        paid: row.paid ?? undefined,
+        payer: row.payer,
+        paidAt: row.paidAt,
+        email: row.email,
+        contractId: row.contractId,
+        receiptIds: row.receiptIds ?? [],
+        collectionMethod: row.collectionMethod,
+        pickupLocation: row.pickupLocation,
+        recipientName: row.recipientName,
+        recipientPhone: row.recipientPhone,
+        province: row.province,
+        city: row.city,
+        district: row.district,
+        detailAddress: row.detailAddress,
+        postalCode: row.postalCode,
+      };
+      if (canReview.value) {
+        const options = await getCaseInvoiceReviewOptions(row.id);
+        if (current !== invocation) return;
+        invoiceOptions.value = options;
+        initializeReviewAddress(row);
+      }
       allocationRows.value = row.allocations ?? [];
       canConfirmAllocation.value =
         !!row.canConfirmAllocation && !readOnly.value;
+      canResubmitAllocation.value =
+        !!row.canResubmitAllocation && !readOnly.value;
+      allocationMode.value = row.allocationMode ?? "ratio";
+      invoiceAmount.value = Number(row.invoiceAmount);
       canDownload.value = !!row.canDownload;
       fileName.value = row.invoiceFileName || "案件发票";
       items.value = [
@@ -433,6 +641,7 @@ async function load() {
         { label: "付款人", value: row.payer },
         { label: "付款时间", value: row.paidAt },
         { label: "邮箱", value: row.email },
+        { label: "关联合同", value: invoiceOptions.value?.contracts.find((contract) => contract.id === row.contractId)?.name ?? row.contractId },
         {
           label: "取件方式",
           value:
@@ -488,10 +697,13 @@ function open(
   reviewItems.value = [];
   allocationRows.value = [];
   canConfirmAllocation.value = false;
+  canResubmitAllocation.value = false;
   invoiceIssue.invoiceNumber = "";
   invoiceIssue.ticketType = undefined;
   invoiceIssue.issuedAt = undefined;
   invoiceFile.value = undefined;
+  invoiceSupplement.value = {};
+  invoiceOptions.value = undefined;
   status.value = "";
   comment.value = "";
   drawer.setState({ title: `${titles[value]}记录` }).open();
@@ -509,6 +721,7 @@ async function handleReview(result: "approve" | "reject") {
       ? invoiceIssueFields()
       : undefined;
   if (type.value === "invoice" && result === "approve" && !issueFields) return;
+  if (type.value === "invoice" && result === "approve" && supplementForm.value?.validate() === false) return;
   if (type.value === "invoice" && result === "approve" && !invoiceFile.value) {
     message.warning("审核通过前请上传电子发票");
     return;
@@ -532,6 +745,13 @@ async function handleReview(result: "approve" | "reject") {
         result,
         comment: comment.value.trim() || undefined,
         ...issueFields,
+        ...(result === "approve" ? {
+          ...invoiceSupplement.value,
+          receiptIds: invoiceSupplement.value.paid === true ? invoiceSupplement.value.receiptIds ?? [] : [],
+          email: invoiceSupplement.value.email?.trim() || undefined,
+          payer: invoiceSupplement.value.payer?.trim() || undefined,
+          pickupLocation: invoiceSupplement.value.pickupLocation?.trim() || undefined,
+        } : {}),
       }, result === "approve" ? invoiceFile.value : undefined);
     } else {
       await reviewCaseApplication(type.value, {
@@ -554,9 +774,8 @@ async function handleReview(result: "approve" | "reject") {
     await load();
     emit("saved");
   } catch {
-    if (type.value === "invoice" && result === "approve") {
-      message.error("发票审核失败，请检查发票号码是否重复，或刷新后重试");
-    } else {
+    // 发票审核失败时保留已填信息和文件，错误原因由请求层统一提示。
+    if (type.value !== "invoice" || result !== "approve") {
       await load();
     }
   } finally {
@@ -588,7 +807,32 @@ async function handleAllocationConfirmation(result: "agreed" | "rejected") {
       result,
       comment: comment.value.trim() || undefined,
     });
-    message.success(result === "agreed" ? "已确认发票分配" : "已拒绝发票分配");
+    message.success(result === "agreed" ? "已确认发票分配" : "分配已退回主办律师");
+    await load();
+    emit("saved");
+  } catch {
+    await load();
+  } finally {
+    drawer.unlock();
+    submitting.value = false;
+    emit("busy", false);
+  }
+}
+async function handleAllocationResubmit() {
+  if (loading.value || failed.value || submitting.value || !canResubmitAllocation.value) return;
+  const allocations = allocationAdjustmentForm.value?.getAllocations();
+  if (!allocations) return;
+  submitting.value = true;
+  drawer.lock();
+  emit("busy", true);
+  try {
+    await resubmitCaseInvoiceAllocation({
+      id: recordId.value,
+      revision: revision.value,
+      allocationMode: allocationMode.value,
+      allocations,
+    });
+    message.success("已重新提交发票分配");
     await load();
     emit("saved");
   } catch {
@@ -670,7 +914,7 @@ defineExpose({ open });
           <strong
             >{{
               invoiceAllocationRoles[allocation.subjectType ?? ""] ||
-              allocation.subjectType
+              "其他"
             }}：{{ allocation.subjectName }}</strong
           >
           <span v-if="allocation.allocationRatio != null"
@@ -685,21 +929,27 @@ defineExpose({ open });
           <span v-if="allocation.reservePayable != null"
             >应付预留款 {{ formatAmount(allocation.reservePayable) }} 元</span
           >
+          <span v-if="allocation.paidTotal != null"
+            >已付总额 {{ formatAmount(allocation.paidTotal) }} 元</span
+          >
+          <span v-if="allocation.reservePaid != null"
+            >已付预留款 {{ formatAmount(allocation.reservePaid) }} 元</span
+          >
           <Tag
             :color="
               allocation.consentStatus === 'agreed'
                 ? 'success'
                 : allocation.consentStatus === 'rejected'
                   ? 'error'
-                  : 'processing'
+                  : allocationReturned ? 'default' : 'processing'
             "
           >
             {{
               allocation.consentStatus === "agreed"
-                ? "已同意"
+                ? allocation.subjectType === 'lead_lawyer' ? '已自动同意' : '已同意'
                 : allocation.consentStatus === "rejected"
                   ? "已拒绝"
-                  : "待确认"
+                  : allocationReturned ? '已取消确认' : '待确认'
             }}
           </Tag>
           <span v-if="allocation.consentComment"
@@ -707,6 +957,14 @@ defineExpose({ open });
           >
         </div>
       </section>
+      <CaseInvoiceAllocationAdjustmentForm
+        v-if="canResubmitAllocation"
+        ref="allocationAdjustmentForm"
+        :allocations="allocationRows"
+        :allocation-mode="allocationMode"
+        :invoice-amount="invoiceAmount"
+        :disabled="submitting"
+      />
       <Alert
         v-if="canReview && financeTransaction?.transactionType === 'receipt'"
         type="info"
@@ -757,6 +1015,57 @@ defineExpose({ open });
             <Button v-if="invoiceFile" type="link" :disabled="submitting" @click="invoiceFile = undefined">移除</Button>
           </div>
         </FormItem>
+        <CaseInvoiceSupplementForm
+          ref="supplementForm" v-model="invoiceSupplement" :contracts="invoiceOptions?.contracts"
+          :receipts="invoiceOptions?.unlinkedReceipts" :allow-receipt-selection="false" :disabled="submitting"
+        >
+          <template #courier>
+            <FormItem label="寄送至" required>
+              <Radio.Group
+                v-if="reviewAddresses.length"
+                :value="selectedReviewAddressId"
+                class="review-address-list"
+                :disabled="submitting || savingReviewAddress"
+                @change="handleReviewAddressSelect($event.target.value)"
+              >
+                <div
+                  v-for="address in reviewAddresses"
+                  :key="address.id"
+                  class="review-address-card"
+                  :class="{ 'review-address-card-selected': selectedReviewAddressId === address.id }"
+                >
+                  <Radio :value="address.id" class="review-address-option">
+                    <span class="review-address-info">
+                      <span class="review-address-header">
+                        <strong>{{ address.recipientName }}</strong>
+                        <span class="review-address-phone">{{ address.recipientPhone }}</span>
+                        <Tag v-if="address.defaultFlag" color="blue" class="review-default-address">默认地址</Tag>
+                      </span>
+                      <span class="review-address-text">{{ reviewAddressSummary(address) }}</span>
+                    </span>
+                  </Radio>
+                  <Button
+                    v-if="selectedReviewAddressId === address.id"
+                    type="link"
+                    class="review-address-action"
+                    :disabled="submitting || savingReviewAddress"
+                    @click="handleReviewAddressOpen()"
+                  >修改</Button>
+                </div>
+              </Radio.Group>
+              <div v-else class="review-empty-address">暂无收件地址</div>
+              <Button
+                type="dashed"
+                block
+                class="review-address-add"
+                :disabled="submitting || savingReviewAddress"
+                @click="handleReviewAddressOpen(true)"
+              >
+                <PlusOutlined /> 新增地址
+              </Button>
+            </FormItem>
+          </template>
+        </CaseInvoiceSupplementForm>
       </section>
       <Alert
         v-if="canConfirmAllocation"
@@ -844,7 +1153,41 @@ defineExpose({ open });
           >拒绝分配</Button
         >
       </template>
+      <Button
+        v-if="canResubmitAllocation && !failed && !loading"
+        type="primary"
+        :loading="submitting"
+        @click="handleAllocationResubmit"
+      >调整后提交</Button>
     </template>
+    <AddressDrawer>
+      <Form :label-col="{ span: 6 }" :wrapper-col="{ span: 18 }" class="review-address-form">
+        <FormItem label="默认地址">
+          <Radio.Group v-model:value="reviewAddressDraft.defaultFlag" :disabled="submitting || savingReviewAddress">
+            <Radio :value="false">否</Radio><Radio :value="true">是</Radio>
+          </Radio.Group>
+        </FormItem>
+        <FormItem label="收件人" required>
+          <Input v-model:value="reviewAddressDraft.recipientName" :disabled="submitting || savingReviewAddress" placeholder="请输入" />
+        </FormItem>
+        <FormItem label="手机号" required>
+          <Input v-model:value="reviewAddressDraft.recipientPhone" :maxlength="11" :disabled="submitting || savingReviewAddress" placeholder="请输入" />
+        </FormItem>
+        <FormItem label="省/市/区" required>
+          <div class="review-region-inputs">
+            <Input v-model:value="reviewAddressDraft.province" :disabled="submitting || savingReviewAddress" placeholder="省份" />
+            <Input v-model:value="reviewAddressDraft.city" :disabled="submitting || savingReviewAddress" placeholder="城市" />
+            <Input v-model:value="reviewAddressDraft.district" :disabled="submitting || savingReviewAddress" placeholder="区县" />
+          </div>
+        </FormItem>
+        <FormItem label="详细地址" required>
+          <Input v-model:value="reviewAddressDraft.detailAddress" :disabled="submitting || savingReviewAddress" placeholder="请输入" />
+        </FormItem>
+        <FormItem label="邮政编码">
+          <Input v-model:value="reviewAddressDraft.postalCode" :maxlength="10" :disabled="submitting || savingReviewAddress" placeholder="请输入" />
+        </FormItem>
+      </Form>
+    </AddressDrawer>
   </Drawer>
 </template>
 
@@ -913,8 +1256,84 @@ defineExpose({ open });
 .full-width {
   width: 100%;
 }
+.review-address-form {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 16px 4px;
+}
+.review-address-list {
+  display: grid;
+  width: 100%;
+  gap: 10px;
+}
+.review-address-card {
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+}
+.review-address-card-selected {
+  border-color: hsl(var(--primary));
+}
+.review-address-option {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  min-width: 0;
+  margin-inline-end: 0;
+  white-space: normal;
+}
+.review-address-option :deep(> span:last-child) {
+  flex: 1;
+  min-width: 0;
+}
+.review-address-info {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.review-address-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.review-address-phone,
+.review-empty-address {
+  color: hsl(var(--muted-foreground));
+}
+.review-default-address {
+  margin-inline-end: 0;
+}
+.review-address-action {
+  flex-shrink: 0;
+  padding: 0;
+  height: auto;
+}
+.review-address-add {
+  margin-top: 12px;
+}
+.review-address-text {
+  overflow-wrap: anywhere;
+}
+.review-region-inputs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
 .loading {
   display: block;
   padding: 40px;
+}
+@media (max-width: 600px) {
+  .review-region-inputs {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

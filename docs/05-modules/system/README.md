@@ -16,6 +16,7 @@
 | 组织机构 | [depart.md](depart.md) | `/depart` | `views/system/depart` |
 | 租户管理 | [tenant.md](tenant.md) | `/tenant` | `views/system/tenant` |
 | 字典管理 | [dict.md](dict.md) | `/dict`、`/dictItem` | `views/system/dict` |
+| 配置项管理 | [config.md](config.md) | `/config` | `views/system/config` |
 | 通用类型 | [category.md](category.md) | `/category` | `views/system/category` |
 | 日志审计 | [log.md](log.md) | `sys_log` | `views/system/log` |
 

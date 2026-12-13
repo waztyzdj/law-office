@@ -95,7 +95,7 @@ public interface CaseTodoMapper {
                   AND NOT EXISTS (SELECT 1 FROM case_invoice_allocation allocation
                     WHERE allocation.tenant_id=a.tenant_id AND allocation.case_id=a.case_id
                       AND allocation.invoice_id=a.id AND allocation.delete_flag=0
-                      AND allocation.consent_status&lt;&gt;'agreed')
+                      AND allocation.subject_type&lt;&gt;'lead_lawyer' AND allocation.consent_status&lt;&gt;'agreed')
                 </otherwise>
               </choose>
             </if>
@@ -112,8 +112,41 @@ public interface CaseTodoMapper {
                 AND a.case_id IN (SELECT id FROM case_record ${ew.customSqlSegment})
               <choose>
                 <when test="done">AND a.consent_status IN ('agreed','rejected')</when>
-                <otherwise>AND a.consent_status='pending' AND i.invoice_status='pending' AND c.case_status &lt;&gt; 'canceled'</otherwise>
+                <otherwise>AND a.subject_type&lt;&gt;'lead_lawyer' AND a.consent_status='pending' AND i.invoice_status='pending' AND c.case_status &lt;&gt; 'canceled'</otherwise>
               </choose>
+              <if test="done">
+                UNION ALL
+                SELECT b.id,c.id AS case_id,c.case_no,c.case_title,'invoice_allocation' AS stage_code,
+                  'invoice' AS request_type,i.id AS request_id,
+                  i.applicant_name AS submitter_name,b.action_status AS status,a.create_time AS submitted_at,b.operated_at AS reviewed_at
+                FROM case_business_action b
+                JOIN case_invoice_allocation a ON a.id=b.related_id AND a.tenant_id=b.tenant_id
+                  AND a.case_id=b.case_id AND a.delete_flag=1
+                JOIN case_invoice i ON i.id=a.invoice_id AND i.tenant_id=a.tenant_id
+                  AND i.case_id=a.case_id AND i.delete_flag=0
+                JOIN case_record c ON c.id=b.case_id AND c.tenant_id=b.tenant_id AND c.delete_flag=0
+                WHERE b.tenant_id=#{tenantId} AND b.delete_flag=0 AND b.operator_user_id=#{userId}
+                  AND b.related_type='invoice_allocation'
+                  AND b.action_code IN ('invoice_allocation_agreed','invoice_allocation_rejected')
+                  AND b.case_id IN (SELECT id FROM case_record ${ew.customSqlSegment})
+              </if>
+              <if test="!done">
+                UNION ALL
+                SELECT i.id,c.id AS case_id,c.case_no,c.case_title,'invoice_allocation_adjustment' AS stage_code,
+                  'invoice' AS request_type,i.id AS request_id,
+                  i.applicant_name AS submitter_name,'pending' AS status,i.update_time AS submitted_at,NULL AS reviewed_at
+                FROM case_invoice i
+                JOIN case_record c ON c.id=i.case_id AND c.tenant_id=i.tenant_id AND c.delete_flag=0
+                WHERE i.tenant_id=#{tenantId} AND i.delete_flag=0 AND i.invoice_status='rejected'
+                  AND c.case_status IN ('contract_approved','contract_effective','contract_terminated','closing','close_rejected')
+                  AND i.case_id IN (SELECT id FROM case_record ${ew.customSqlSegment})
+                  AND EXISTS (SELECT 1 FROM case_user_relation r
+                    WHERE r.tenant_id=i.tenant_id AND r.case_id=i.case_id AND r.user_id=#{userId}
+                      AND r.relation_type='lead_lawyer' AND r.delete_flag=0)
+                  AND EXISTS (SELECT 1 FROM case_invoice_allocation a
+                    WHERE a.tenant_id=i.tenant_id AND a.case_id=i.case_id AND a.invoice_id=i.id
+                      AND a.delete_flag=0 AND a.consent_status='rejected')
+              </if>
             </if>
             ) case_tasks
             """;

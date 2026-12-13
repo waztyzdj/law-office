@@ -14,6 +14,7 @@ public class CaseInvoiceOptionsVO {
     private List<CaseInvoiceAddressVO> addresses;
     private String currentUserId;
     private List<AllocationMember> allocationMembers;
+    private List<Receipt> unlinkedReceipts;
 
     @Getter @Setter
     public static class Party {
@@ -24,6 +25,9 @@ public class CaseInvoiceOptionsVO {
     }
 
     public record Contract(String id, String name) {}
+
+    public record Receipt(String id, java.math.BigDecimal amount, String counterpartyName,
+                          java.time.LocalDateTime occurredAt) {}
 
     @Getter @Setter
     public static class AllocationMember {

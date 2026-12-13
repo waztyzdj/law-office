@@ -82,6 +82,8 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
             throw new IllegalArgumentException("请选择有效的收支类型");
         }
         requireCanSubmit(row, context, type);
+        String invoiceStatus = resolveInvoiceStatus(type, request.invoiceStatus(), request.invoiceId());
+        String invoiceId = resolveInvoiceId(type, invoiceStatus, request.invoiceId());
         String key = request.idempotencyKey().trim();
         CaseFinanceTransaction previous = findByIdempotency(row, key);
         if (previous != null) {
@@ -92,6 +94,8 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                     || !Objects.equals(blankToNull(previous.getCounterpartyName()), blankToNull(request.counterpartyName()))
                     || !Objects.equals(blankToNull(previous.getApprovalReference()), blankToNull(request.approvalReference()))
                     || !Objects.equals(blankToNull(previous.getRefundReason()), blankToNull(request.refundReason()))
+                    || !Objects.equals(resolveInvoiceStatus(type, previous.getInvoiceStatus(), previous.getInvoiceId()), invoiceStatus)
+                    || !Objects.equals(resolveInvoiceId(type, previous.getInvoiceStatus(), previous.getInvoiceId()), invoiceId)
                     || !Objects.equals(blankToNull(previous.getRemark()), blankToNull(request.remark()))) {
                 throw new IllegalArgumentException("该幂等键已用于其他财务申请");
             }
@@ -122,8 +126,8 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         transaction.setAmount(request.amount());
         transaction.setOccurredAt(request.occurredAt());
         transaction.setPaymentMethod(blankToNull(request.paymentMethod()));
-        transaction.setInvoiceStatus(blankToNull(request.invoiceStatus()));
-        transaction.setInvoiceId(blankToNull(request.invoiceId()));
+        transaction.setInvoiceStatus(invoiceStatus);
+        transaction.setInvoiceId(invoiceId);
         transaction.setVoidAmount(resolveVoidAmount(request));
         transaction.setReserveFlag(request.reserveFlag() == null ? 0 : request.reserveFlag());
         transaction.setReserveAmount(request.reserveAmount());
@@ -161,12 +165,17 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                 .eq(CaseFinanceTransaction::getDeleteFlag, 0)
                 .last("FOR UPDATE"));
         if (transaction == null) throw new IllegalArgumentException("收支明细不存在");
+        if (isInvoiced(transaction)) {
+            throw new IllegalArgumentException("已开票的收支明细不可编辑或删除");
+        }
         if (CaseFinanceRules.RESERVE_PAYMENT.equals(transaction.getTransactionType())) {
             throw new IllegalArgumentException("预留款支付明细不可直接修改");
         }
 
         String type = transaction.getTransactionType();
         String previousInvoiceId = transaction.getInvoiceId();
+        String invoiceStatus = resolveInvoiceStatus(type, request.invoiceStatus(), request.invoiceId());
+        String invoiceId = resolveInvoiceId(type, invoiceStatus, request.invoiceId());
         CaseFinanceRequest.SubmitTransaction values = new CaseFinanceRequest.SubmitTransaction(
                 request.caseId(), request.revision(), type, request.amount(), request.feeType(),
                 request.counterpartyName(), request.accountNumberSnapshot(), request.bankName(), request.occurredAt(),
@@ -193,8 +202,8 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         transaction.setBankName(blankToNull(request.bankName()));
         transaction.setOccurredAt(request.occurredAt());
         transaction.setPaymentMethod(blankToNull(request.paymentMethod()));
-        transaction.setInvoiceStatus(blankToNull(request.invoiceStatus()));
-        transaction.setInvoiceId(blankToNull(request.invoiceId()));
+        transaction.setInvoiceStatus(invoiceStatus);
+        transaction.setInvoiceId(invoiceId);
         transaction.setVoidAmount(resolveVoidAmount(values));
         transaction.setReserveFlag(request.reserveFlag() == null ? 0 : request.reserveFlag());
         transaction.setReserveAmount(request.reserveAmount());
@@ -211,6 +220,15 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         markDirectSave(transaction, context, request.occurredAt());
         EntityFillUtils.fillAuditFields(transaction, context, false);
         transactions.updateById(transaction);
+        if (invoiceId == null && StringUtils.hasText(previousInvoiceId)) {
+            // MyBatis-Plus 默认跳过空字段，更正为未开票时必须显式解除原关联。
+            transactions.update(null, new LambdaUpdateWrapper<CaseFinanceTransaction>()
+                    .eq(CaseFinanceTransaction::getId, transaction.getId())
+                    .eq(CaseFinanceTransaction::getTenantId, context.getTenantId())
+                    .eq(CaseFinanceTransaction::getCaseId, row.getId())
+                    .eq(CaseFinanceTransaction::getDeleteFlag, 0)
+                    .set(CaseFinanceTransaction::getInvoiceId, null));
+        }
 
         if (legacyPending) notifications.complete(transaction, context);
         syncInvoiceVoidStatus(row, transaction.getInvoiceId(), context);
@@ -240,6 +258,9 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                 .eq(CaseFinanceTransaction::getDeleteFlag, 0)
                 .last("FOR UPDATE"));
         if (transaction == null) throw new IllegalArgumentException("案件收支明细不存在");
+        if (isInvoiced(transaction)) {
+            throw new IllegalArgumentException("已开票的收支明细不可编辑或删除");
+        }
 
         String transactionType = transaction.getTransactionType();
         String deletionNote = "删除" + financeTransactionLabel(transactionType) + "明细，金额 "
@@ -416,10 +437,28 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
     @Transactional(rollbackFor = Exception.class)
     public CaseFinanceDetailVO completeReservePayment(CaseFinanceRequest.CompleteReservePayment request, RequestContext context) {
         if (!reviewAccess.isFinanceManager(context)) {
-            throw new IllegalArgumentException("仅当前租户财务主管可登记预留款支付");
+            throw new IllegalArgumentException("仅当前租户财务主管可登记发票分配支付");
         }
         CaseRecord row = access.require(request.caseId(), context, true, null);
+        boolean reserve = !Boolean.FALSE.equals(request.reserveFlag());
+        String paymentType = reserve ? CaseFinanceRules.RESERVE_PAYMENT : CaseFinanceRules.ALLOCATION_PAYMENT;
+        String key = blankToNull(request.idempotencyKey());
+        CaseFinanceTransaction previous = key == null ? null : findByIdempotency(row, key);
+        if (previous != null) {
+            if (!Objects.equals(previous.getApplicantUserId(), context.getUserId())
+                    || !Objects.equals(previous.getAllocationId(), request.allocationId())
+                    || !Objects.equals(previous.getTransactionType(), paymentType)
+                    || previous.getAmount().compareTo(request.amount()) != 0
+                    || !Objects.equals(previous.getOccurredAt(), request.occurredAt())
+                    || !Objects.equals(blankToNull(previous.getRemark()), blankToNull(request.remark()))) {
+                throw new IllegalArgumentException("该幂等键已用于其他财务登记");
+            }
+            return buildDetail(row, context);
+        }
         requireRevision(row, request.revision());
+        if (CaseRules.CANCELED.equals(row.getCaseStatus()) || CaseRules.isReadOnlyCaseStatus(row.getCaseStatus())) {
+            throw new IllegalArgumentException("案件当前不能登记发票分配支付");
+        }
         CaseInvoiceAllocation allocation = invoiceAllocations.selectOne(new LambdaQueryWrapper<CaseInvoiceAllocation>()
                 .eq(CaseInvoiceAllocation::getId, request.allocationId())
                 .eq(CaseInvoiceAllocation::getTenantId, context.getTenantId())
@@ -433,7 +472,7 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                 .eq(CaseInvoice::getCaseId, row.getId())
                 .in(CaseInvoice::getInvoiceStatus, "approved", "issued")
                 .eq(CaseInvoice::getDeleteFlag, 0));
-        if (invoice == null) throw new IllegalArgumentException("仅已审核通过或已开具发票可支付预留款");
+        if (invoice == null) throw new IllegalArgumentException("仅已审核通过或已开具发票可登记支付");
         BigDecimal payable = allocation.getReservePayable() == null ? BigDecimal.ZERO : allocation.getReservePayable();
         BigDecimal paid = allocation.getReservePaid() == null ? BigDecimal.ZERO : allocation.getReservePaid();
         BigDecimal voidedAmount = transactions.selectList(new LambdaQueryWrapper<CaseFinanceTransaction>()
@@ -445,13 +484,25 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                 .filter(this::isCompleted)
                 .map(item -> item.getVoidAmount() == null ? BigDecimal.ZERO : item.getVoidAmount())
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        payable = effectiveReservePayable(invoice, payable, voidedAmount);
-        BigDecimal remaining = payable.subtract(paid);
+        payable = CaseInvoicePaymentBalance.afterVoids(invoice, payable, voidedAmount);
+        List<CaseFinanceTransaction> payments = transactions.selectList(new LambdaQueryWrapper<CaseFinanceTransaction>()
+                .eq(CaseFinanceTransaction::getTenantId, context.getTenantId())
+                .eq(CaseFinanceTransaction::getCaseId, row.getId())
+                .eq(CaseFinanceTransaction::getAllocationId, allocation.getId())
+                .in(CaseFinanceTransaction::getTransactionType, CaseFinanceRules.RESERVE_PAYMENT, CaseFinanceRules.ALLOCATION_PAYMENT)
+                .eq(CaseFinanceTransaction::getDeleteFlag, 0));
+        BigDecimal recordedReserve = sumCompleted(payments, CaseFinanceRules.RESERVE_PAYMENT);
+        paid = paid.max(recordedReserve);
+        BigDecimal regularPaid = sumCompleted(payments, CaseFinanceRules.ALLOCATION_PAYMENT);
+        BigDecimal totalPayable = CaseInvoicePaymentBalance.afterVoids(invoice, allocation.getPayableTotal(), voidedAmount);
+        var balance = CaseInvoicePaymentBalance.of(totalPayable, payable, regularPaid, paid);
+        BigDecimal remaining = reserve ? balance.remainingReserve() : balance.remainingRegular();
         if (request.amount().compareTo(remaining) > 0) {
-            throw new IllegalArgumentException("支付金额不能超过该分配主体的未付预留款");
+            throw new IllegalArgumentException(reserve ? "支付金额不能超过该分配主体的未付预留款"
+                    : "支付金额不能超过该分配主体的未付普通款");
         }
 
-        allocation.setReservePaid(paid.add(request.amount()));
+        allocation.setReservePaid(reserve ? paid.add(request.amount()) : paid);
         EntityFillUtils.fillAuditFields(allocation, context, false);
         invoiceAllocations.updateById(allocation);
 
@@ -462,13 +513,15 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         payment.setCaseId(row.getId());
         payment.setInvoiceId(invoice.getId());
         payment.setAllocationId(allocation.getId());
-        payment.setTransactionType(CaseFinanceRules.RESERVE_PAYMENT);
+        payment.setTransactionType(paymentType);
         payment.setTransactionStatus(CaseFinanceRules.CONFIRMED);
         payment.setApprovalStatus(CaseFinanceRules.APPROVED);
         payment.setSettlementStatus(CaseFinanceRules.SETTLEMENT_COMPLETED);
         payment.setCounterpartyName(allocation.getSubjectName());
         payment.setAmount(request.amount());
-        payment.setReserveAmount(request.amount());
+        payment.setReserveAmount(reserve ? request.amount() : BigDecimal.ZERO);
+        payment.setReserveFlag(reserve ? 1 : 0);
+        payment.setIdempotencyKey(key);
         payment.setOccurredAt(request.occurredAt());
         payment.setApplicantUserId(context.getUserId());
         payment.setApplicantName(reviewAccess.operatorName(context));
@@ -518,8 +571,9 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         addChange(changes, "开户行", item.getBankName(), request.bankName());
         addChange(changes, "发生时间", item.getOccurredAt(), request.occurredAt());
         addChange(changes, "支付方式", item.getPaymentMethod(), request.paymentMethod());
-        addChange(changes, "发票状态", item.getInvoiceStatus(), request.invoiceStatus());
-        addChange(changes, "关联发票", item.getInvoiceId(), request.invoiceId());
+        String invoiceStatus = resolveInvoiceStatus(item.getTransactionType(), request.invoiceStatus(), request.invoiceId());
+        addChange(changes, "发票状态", item.getInvoiceStatus(), invoiceStatus);
+        addChange(changes, "关联发票", item.getInvoiceId(), resolveInvoiceId(item.getTransactionType(), invoiceStatus, request.invoiceId()));
         addChange(changes, "退票金额", item.getVoidAmount(), request.voidAmount());
         addChange(changes, "预留标志", item.getReserveFlag(), request.reserveFlag());
         addChange(changes, "预留金额", item.getReserveAmount(), request.reserveAmount());
@@ -619,14 +673,11 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
             if (StringUtils.hasText(request.counterpartyName()) && request.counterpartyName().trim().length() > 200) {
                 throw new IllegalArgumentException("付款方名称最多200字");
             }
-            if (StringUtils.hasText(request.invoiceId())) {
-                CaseInvoice invoice = invoices.selectOne(new LambdaQueryWrapper<CaseInvoice>()
-                        .eq(CaseInvoice::getId, request.invoiceId())
-                        .eq(CaseInvoice::getTenantId, context.getTenantId())
-                        .eq(CaseInvoice::getCaseId, row.getId())
-                        .in(CaseInvoice::getInvoiceStatus, "approved", "issued")
-                        .eq(CaseInvoice::getDeleteFlag, 0));
-                if (invoice == null) throw new IllegalArgumentException("关联发票不存在、未通过审核或不属于本案");
+            String invoiceStatus = resolveInvoiceStatus(type, request.invoiceStatus(), request.invoiceId());
+            String invoiceId = resolveInvoiceId(type, invoiceStatus, request.invoiceId());
+            if (CaseFinanceRules.INVOICE_ISSUED.equals(invoiceStatus)) {
+                if (invoiceId == null) throw new IllegalArgumentException("已开票时请选择关联发票");
+                requireAvailableInvoiceReceipt(row, context, invoiceId, request.amount(), excludedTransactionId);
             }
             return;
         }
@@ -654,6 +705,77 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         }
     }
 
+    /** 兼容历史收费未传开票状态的调用，按已有发票关联推断开票情况。 */
+    private String resolveInvoiceStatus(String type, String status, String invoiceId) {
+        String normalized = blankToNull(status);
+        if (!CaseFinanceRules.RECEIPT.equals(type)) return normalized;
+        if (normalized == null) {
+            return StringUtils.hasText(invoiceId) ? CaseFinanceRules.INVOICE_ISSUED : CaseFinanceRules.INVOICE_UNISSUED;
+        }
+        if (!CaseFinanceRules.INVOICE_ISSUED.equals(normalized)
+                && !CaseFinanceRules.INVOICE_UNISSUED.equals(normalized)) {
+            throw new IllegalArgumentException("请选择有效开票情况");
+        }
+        return normalized;
+    }
+
+    /** 已开票明细禁止更正或删除，历史收费缺少开票状态时沿用发票关联推断。 */
+    private boolean isInvoiced(CaseFinanceTransaction transaction) {
+        return CaseFinanceRules.INVOICE_ISSUED.equals(resolveInvoiceStatus(transaction.getTransactionType(),
+                transaction.getInvoiceStatus(), transaction.getInvoiceId()));
+    }
+
+    /** 未开票收费不保存发票关联，避免隐藏字段携带旧值继续占用票额。 */
+    private String resolveInvoiceId(String type, String status, String invoiceId) {
+        if (CaseFinanceRules.RECEIPT.equals(type)
+                && CaseFinanceRules.INVOICE_UNISSUED.equals(resolveInvoiceStatus(type, status, invoiceId))) {
+            return null;
+        }
+        return blankToNull(invoiceId);
+    }
+
+    /** 在案件行锁下读取最新关联收费，按原始收费金额占用发票额度，退款不释放额度。 */
+    private void requireAvailableInvoiceReceipt(CaseRecord row, RequestContext context, String invoiceId,
+                                                BigDecimal amount, String excludedTransactionId) {
+        CaseInvoice invoice = invoices.selectOne(new LambdaQueryWrapper<CaseInvoice>()
+                .eq(CaseInvoice::getId, invoiceId)
+                .eq(CaseInvoice::getTenantId, context.getTenantId())
+                .eq(CaseInvoice::getCaseId, row.getId())
+                .in(CaseInvoice::getInvoiceStatus, CaseFinanceRules.APPROVED, CaseFinanceRules.INVOICE_ISSUED)
+                .eq(CaseInvoice::getDeleteFlag, 0)
+                .last("FOR UPDATE"));
+        if (invoice == null) throw new IllegalArgumentException("关联发票不存在、未通过审核或不属于本案");
+        if (excludedTransactionId != null && !invoices.selectList(new LambdaQueryWrapper<CaseInvoice>()
+                .eq(CaseInvoice::getTenantId, context.getTenantId())
+                .eq(CaseInvoice::getCaseId, row.getId())
+                .eq(CaseInvoice::getInvoiceStatus, CaseFinanceRules.PENDING)
+                .eq(CaseInvoice::getDeleteFlag, 0)
+                .apply("JSON_CONTAINS(IF(JSON_VALID(receipt_ids), receipt_ids, '[]'), JSON_QUOTE({0}))", excludedTransactionId)
+                .last("FOR UPDATE")).isEmpty()) {
+            throw new IllegalArgumentException("该收费已被待审核发票申请占用，请先完成原申请审核");
+        }
+        BigDecimal allocated = transactions.selectList(new LambdaQueryWrapper<CaseFinanceTransaction>()
+                        .eq(CaseFinanceTransaction::getTenantId, context.getTenantId())
+                        .eq(CaseFinanceTransaction::getCaseId, row.getId())
+                        .eq(CaseFinanceTransaction::getTransactionType, CaseFinanceRules.RECEIPT)
+                        .eq(CaseFinanceTransaction::getInvoiceId, invoiceId)
+                        .eq(CaseFinanceTransaction::getDeleteFlag, 0)
+                        .last("FOR UPDATE")).stream()
+                .filter(item -> !Objects.equals(item.getId(), excludedTransactionId))
+                .filter(this::occupiesReceiptAmount)
+                .map(CaseFinanceTransaction::getAmount).filter(Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (invoice.getInvoiceAmount() == null || amount.compareTo(invoice.getInvoiceAmount().subtract(allocated)) > 0) {
+            throw new IllegalArgumentException("收款金额不能超过关联发票的剩余可关联金额");
+        }
+    }
+
+    /** 待确认、已批准及历史已入账收费占用额度，已驳回或已取消收费不占用。 */
+    private boolean occupiesReceiptAmount(CaseFinanceTransaction transaction) {
+        return !CaseFinanceRules.SETTLEMENT_CANCELED.equals(transaction.getSettlementStatus())
+                && (isPending(transaction) || isApproved(transaction));
+    }
+
     /** 将退票申请金额与voidAmount统一为一份持久化金额。 */
     private BigDecimal resolveVoidAmount(CaseFinanceRequest.SubmitTransaction request) {
         if (!CaseFinanceRules.INVOICE_VOID.equals(request.transactionType())
@@ -678,9 +800,10 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                 .eq(CaseFinanceTransaction::getTenantId, row.getTenantId())
                 .eq(CaseFinanceTransaction::getCaseId, row.getId())
                 .eq(CaseFinanceTransaction::getTransactionType, CaseFinanceRules.RECEIPT)
-                .eq(CaseFinanceTransaction::getDeleteFlag, 0)).stream()
+                .eq(CaseFinanceTransaction::getDeleteFlag, 0)
+                .last("FOR UPDATE")).stream()
                 .filter(item -> !Objects.equals(item.getId(), excludedTransactionId))
-                .filter(item -> isPending(item) || isApproved(item))
+                .filter(this::occupiesReceiptAmount)
                 .map(CaseFinanceTransaction::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         if (amount.compareTo(receivable.subtract(reserved)) > 0) {
             throw new IllegalArgumentException("本期收款金额不能超过未收及未申请金额");
@@ -964,24 +1087,12 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
                     .filter(this::isCompleted)
                     .map(item -> item.getVoidAmount() == null ? BigDecimal.ZERO : item.getVoidAmount())
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
-            BigDecimal reservePayable = allocations.stream().map(allocation -> effectiveReservePayable(
+            BigDecimal reservePayable = allocations.stream().map(allocation -> CaseInvoicePaymentBalance.afterVoids(
                             invoice, allocation.getReservePayable(), voidedAmount))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             payable = payable.add(reservePayable);
         }
         return new BigDecimal[]{payable, paid};
-    }
-
-    /** 退票后按单笔分配金额占比分摊应付预留款，并按分四舍五入。 */
-    private BigDecimal effectiveReservePayable(CaseInvoice invoice, BigDecimal originalReserve,
-                                               BigDecimal voidedAmount) {
-        if (originalReserve == null || invoice.getInvoiceAmount() == null || invoice.getInvoiceAmount().signum() <= 0
-                || voidedAmount == null || voidedAmount.signum() <= 0) {
-            return originalReserve == null ? BigDecimal.ZERO : originalReserve;
-        }
-        BigDecimal remainingAmount = invoice.getInvoiceAmount().subtract(voidedAmount).max(BigDecimal.ZERO);
-        return originalReserve.multiply(remainingAmount)
-                .divide(invoice.getInvoiceAmount(), 2, java.math.RoundingMode.HALF_UP);
     }
 
     /** 以当前已开具发票和完成退票记录动态计算净开票金额。 */
@@ -1077,7 +1188,8 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
             summaryVO.setCumulativeInvoiced(calculateInvoiced(all, row, context));
         }
         result.setSummary(summaryVO);
-        result.setTransactions(all.stream().filter(item -> !CaseFinanceRules.RESERVE_PAYMENT.equals(item.getTransactionType()))
+        result.setTransactions(all.stream().filter(item -> !CaseFinanceRules.RESERVE_PAYMENT.equals(item.getTransactionType())
+                        && !CaseFinanceRules.ALLOCATION_PAYMENT.equals(item.getTransactionType()))
                 .filter(this::isCompleted)
                 .map(item -> toTransactionVO(item, context, row)).toList());
         result.setPendingTransactions(all.stream().filter(this::isPending)
@@ -1092,7 +1204,19 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         result.setRejectedTransactions(all.stream().filter(item -> CaseFinanceRules.REJECTED.equals(item.getApprovalStatus())
                         || CaseFinanceRules.REJECTED.equals(item.getTransactionStatus()))
                 .map(item -> toTransactionVO(item, context, row)).toList());
-        result.setInvoices(invoiceService.list(row.getId(), context));
+        var invoiceDetails = invoiceService.list(row.getId(), context);
+        if (!limited) {
+            Map<String, BigDecimal> allocatedByInvoice = new java.util.HashMap<>();
+            for (CaseFinanceTransaction item : all) {
+                if (CaseFinanceRules.RECEIPT.equals(item.getTransactionType()) && occupiesReceiptAmount(item)
+                        && StringUtils.hasText(item.getInvoiceId()) && item.getAmount() != null) {
+                    allocatedByInvoice.merge(item.getInvoiceId(), item.getAmount(), BigDecimal::add);
+                }
+            }
+            invoiceDetails.forEach(invoice -> invoice.setAllocatedReceiptAmount(
+                    allocatedByInvoice.getOrDefault(invoice.getId(), BigDecimal.ZERO)));
+        }
+        result.setInvoices(invoiceDetails);
         boolean canSubmitReceipt = canSubmit(row, context);
         boolean canSubmitAdjustment = canSubmitReceipt || canSubmitAdjustment(row, context);
         result.setCanSubmitReceipt(canSubmitReceipt);
@@ -1203,7 +1327,7 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         result.setOccurredAt(item.getOccurredAt());
         result.setReviewedAt(item.getReviewedAt());
         result.setPaymentMethod(item.getPaymentMethod());
-        result.setInvoiceStatus(item.getInvoiceStatus());
+        result.setInvoiceStatus(resolveInvoiceStatus(item.getTransactionType(), item.getInvoiceStatus(), item.getInvoiceId()));
         result.setReserveFlag(item.getReserveFlag());
         result.setApplicantUserId(item.getApplicantUserId());
         result.setApplicantName(item.getApplicantName());
@@ -1216,10 +1340,10 @@ public class CaseFinanceServiceImpl implements ICaseFinanceService {
         boolean editableCase = !CaseRules.CANCELED.equals(row.getCaseStatus())
                 && !CaseRules.isReadOnlyCaseStatus(row.getCaseStatus());
         boolean financeManager = reviewAccess.isFinanceManager(context);
-        result.setCanEdit(financeManager && editableCase
-                && !CaseFinanceRules.RESERVE_PAYMENT.equals(item.getTransactionType()));
-        result.setCanDelete(financeManager && editableCase
-                && !CaseFinanceRules.RESERVE_PAYMENT.equals(item.getTransactionType()));
+        boolean canModify = financeManager && editableCase && !isInvoiced(item)
+                && !CaseFinanceRules.RESERVE_PAYMENT.equals(item.getTransactionType());
+        result.setCanEdit(canModify);
+        result.setCanDelete(canModify);
         result.setCanReview(financeManager && editableCase && isPending(item));
         return result;
     }

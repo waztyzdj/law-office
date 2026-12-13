@@ -2,7 +2,7 @@ import type {
   CaseContractApplication,
   CaseContractApplicationAddress,
 } from "./contract";
-import type { CaseInvoiceRecord } from "./finance";
+import type { CaseInvoiceRecord, CaseInvoiceSupplement } from "./finance";
 
 import { requestClient } from "#/framework/api/request";
 
@@ -24,7 +24,7 @@ export interface ReviewCaseApplicationRequest {
   comment?: string;
 }
 export interface ReviewCaseInvoiceApplicationRequest
-  extends ReviewCaseApplicationRequest {
+  extends ReviewCaseApplicationRequest, CaseInvoiceSupplement {
   invoiceNumber?: string;
   ticketType?: "personal" | "company";
   issuedAt?: string;
@@ -185,7 +185,12 @@ export const reviewCaseInvoiceApplication = (
 ) => {
   const formData = new FormData();
   Object.entries(request).forEach(([key, value]) => {
-    if (value !== undefined) formData.append(key, String(value));
+    if (Array.isArray(value)) {
+      if (value.length === 0) formData.append(key, "");
+      value.forEach((item) => formData.append(key, item));
+    } else if (value !== undefined && value !== null) {
+      formData.append(key, String(value));
+    }
   });
   if (invoiceFile) formData.append("file", invoiceFile);
   return requestClient.post<CaseInvoiceApplicationDetail>(

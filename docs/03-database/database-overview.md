@@ -7,6 +7,7 @@
 | 表名 | 说明 |
 | --- | --- |
 | `sys_category` | 通用类型。 |
+| `sys_config` | 按租户隔离的系统配置项。 |
 | `sys_depart` | 组织机构。 |
 | `sys_depart_permission` | 部门权限关系。 |
 | `sys_depart_role` | 部门角色。 |
@@ -92,6 +93,10 @@
 
 申请审核直接以 `case_contract_application`、`case_letter`、`case_invoice` 的 `pending` 状态生成风控或财务共享待办，实际审核人的审核记录生成已办，不写入审批中心工作流表。正式合同内容读取要求当前用户本人已有 `approved` 获取申请。财务主管通过发票申请时在同一事务保存必需的发票号码、票据类型和开票时间，并将状态置为 `issued`；`approved` 仅为历史兼容状态，可补录开票信息。
 
+发票分配有人拒绝时，申请进入 `rejected`，结束该发票全部分配确认及财务审核待办，由当前有效拒绝分配和主办律师关系生成调整待办。主办律师重提后原发票恢复 `pending`，旧分配软删留存，新分配重新确认，旧轮已确认记录保留本人已办。申请退回和重提均推进申请版本，沿用现有发票、分配及业务动作结构。
+
+部署分配退回功能前，目标库先具备站内消息表，并完成生命周期、发票资料及申请审核升级，再执行 [case_invoice_allocation_return_upgrade.sql](../../sql/case_invoice_allocation_return_upgrade.sql)。该脚本同步 `invoice_status` 注释，将仍处于 `pending` 且当前有效分配存在拒绝结果的历史发票置为 `rejected` 并将版本加一，结束相关分配确认和申请消息动作。脚本可重复执行，主办律师调整待办由业务数据实时派生。
+
 合同正式文件的本轮覆盖和审核退回复用已有合同、阶段、动作及文件关联结构，不增加表或字段。每轮只保留一份有效正式合同；覆盖解除旧文件关联并保留共享文件实体。退回使用现有 `rejected`、`contract_rejected` 状态及 `contract_reject` 动作，历史轮保留，重新提交另建审核尝试；字段使用说明见[表结构说明](tables.md)。
 
 结案资料启用前，已有库执行 [case_closure_information_upgrade.sql](../../sql/case_closure_information_upgrade.sql)，按缺失列补齐可空的 `case_record.lawyer_insight varchar(2000)`；新库案件模块建表脚本已包含该字段。六类可选结案附件通过已有 `sys_file_relation.biz_purpose` 分类，无需新增文件表或迁移既有附件，正式合同沿用原合同关联与获取授权。
@@ -99,3 +104,5 @@
 ### 案由和项目类型租户数据
 
 案由和非诉项目类型目录属于具体业务租户。既有数据从默认租户 0 迁至 `JINGDE` 时，先执行 [案件案由项目类型迁移至JINGDE租户.sql](../../sql/案件案由项目类型迁移至JINGDE租户.sql)，再执行 [案件案由初始化.sql](../../sql/案件案由初始化.sql)。迁移保留节点 ID 和树关系，并在存在活动案件引用或目标编码冲突时中止。
+
+发票收费关联与分配支付上线时，先执行 `sql/sys_config_upgrade.sql`，再执行 `sql/case_invoice_finance_upgrade.sql`。后者幂等增加收费选择 receipt_ids 和审核比例快照 retention_ratio，补齐待审核发票主办律师自动同意，待审预留款改为通过审核时计提。普通分配付款复用财务流水 allocation_payment，预留付款沿用 reserve_payment。历史已审核分配保留原应付预留金额。

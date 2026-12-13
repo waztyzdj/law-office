@@ -15,6 +15,7 @@ export const permissionCodes = {
   case: createBasePermissionCodes('case'),
   caseCause: createBasePermissionCodes('case:cause'),
   caseProjectType: createBasePermissionCodes('case:project-type'),
+  config: createBasePermissionCodes('config'),
   log: createBasePermissionCodes('log'),
   message: createBasePermissionCodes('message'),
   permission: createBasePermissionCodes('permission'),

@@ -165,6 +165,7 @@ public class UserController extends BaseController<IUserService, User, UserVO, U
 - 合同/函件 options 返回服务端计算的 `canApply`；发票 options 继续直接执行 `requireCanApply`，不可申请时拒绝请求，不新增能力字段。三类记录详情均返回 `canReview`，查询和审核仍校验租户、案件可见范围及现有 `case:view/edit`。合同下载仅允许当前用户本人 `approved` 获取申请，逐次校验有效正式合同及文件关联；案件附件、文档中心、共享和通用文件内容读取同样执行此策略，不能凭文件所有权或他人申请绕过。
 - 函件批量申请在同一事务及案件锁下先校验全部条目，再逐封保存独立 `pending` 申请、日志和通知，案件版本只推进一次。内置类型按字段白名单保存至 `case_letter` 共用列，不保存切换类型后不适用的内容；其他/自定义类型要求名称和内容。自取地点手填，快递复用本人地址簿并独立保存地址快照，收函单位不得与快递收件人混用。
 - 发票申请列表不返回完整 `identityNumber`；申请详情仅向申请人本人或当前租户财务主管返回完整证件号，其他有案件查看权的人员不返回该字段。历史合同获取申请升级后默认 `pending`，须经风控审核通过才恢复下载授权，不可在迁移中批量置为通过。
+- 发票分配任一人员不同意即在同一事务内将整单退回，结束该发票全部确认和财务待办，通知本案主办调整。重提须校验发票版本、主办身份、编辑权限、分配合计及原收费可用性，同一申请创建新一轮分配 ID，其他人员重新确认。旧轮实际确认的已办从业务动作保留，主办调整待办使用 `invoice_allocation_adjustment`。
 - 案件待办、工作台与消息统一携带 `caseId`；申请记录附 `requestType=contract|letter|invoice`、`requestId`，收款沿用 `tab=finance`、`receiptId`。待办 `stageCode` 包括 `intake/contract/receipt` 及 `contract_application/letter_application/invoice_application`；申请和阶段按记录独立保留，不能按案件去重或将 `bizId` 当案件 ID。
 - JWT 解析、Redis token、Shiro Realm、过滤器链路必须保持单一职责，不在业务 Service 中手动解析 token。
 - 当前用户信息从 `RequestContext` 或请求过滤器写入属性中获取，避免信任前端传入的用户名、用户 ID、租户 ID。

@@ -13,4 +13,7 @@ public interface ICaseUserAddressService {
 
     /** 新增或更新当前用户在当前租户下的地址；请求中的地址 ID 不可跨用户复用。 */
     CaseInvoiceAddressVO saveForCurrentUser(CaseInvoiceAddressRequest request, RequestContext context);
+
+    /** 财务主管在可访问且未归档只读的案件审核发票时，保存本人租户地址簿中的地址。 */
+    CaseInvoiceAddressVO saveForInvoiceReview(CaseInvoiceAddressRequest request, RequestContext context);
 }

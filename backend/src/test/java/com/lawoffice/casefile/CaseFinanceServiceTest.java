@@ -24,6 +24,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
@@ -257,10 +258,93 @@ class CaseFinanceServiceTest {
         assertEquals(CaseFinanceRules.CONFIRMED, savedReceipt.get().getTransactionStatus());
         assertEquals(CaseFinanceRules.APPROVED, savedReceipt.get().getApprovalStatus());
         assertEquals(CaseFinanceRules.SETTLEMENT_COMPLETED, savedReceipt.get().getSettlementStatus());
+        assertEquals(CaseFinanceRules.INVOICE_UNISSUED, savedReceipt.get().getInvoiceStatus());
+        assertNull(savedReceipt.get().getInvoiceId());
         assertNotNull(savedReceipt.get().getOccurredAt());
         assertEquals(new BigDecimal("50.00"), result.getSummary().getCumulativeReceived());
         assertTrue(result.getPendingTransactions().isEmpty());
         verify(notifications, never()).send(any(), any(), any());
+    }
+
+    @Test
+    void shouldRequireInvoiceForIssuedReceipt() {
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(caseRecord());
+        allowFinanceSubmission(finance);
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.submitTransaction(
+                receiptRequest("10.00", CaseFinanceRules.INVOICE_ISSUED, null), finance));
+
+        assertEquals("已开票时请选择关联发票", exception.getMessage());
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+        verifyNoInteractions(invoices);
+    }
+
+    @Test
+    void shouldCountPendingApprovedAndLegacyReceiptsAgainstInvoiceCapacity() {
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(caseRecord());
+        allowFinanceSubmission(finance);
+        when(invoices.selectOne(any())).thenReturn(issuedInvoice("invoice-a", "100.00"));
+        when(transactions.selectList(any())).thenReturn(List.of(
+                transaction(CaseFinanceRules.RECEIPT, "10.00", CaseFinanceRules.PENDING,
+                        CaseFinanceRules.SETTLEMENT_PENDING),
+                transaction(CaseFinanceRules.RECEIPT, "10.00", CaseFinanceRules.APPROVED,
+                        CaseFinanceRules.SETTLEMENT_COMPLETED),
+                receipt(CaseFinanceRules.PENDING, "10.00"),
+                receipt(CaseFinanceRules.CONFIRMED, "10.00")));
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.submitTransaction(
+                receiptRequest("60.01", CaseFinanceRules.INVOICE_ISSUED, "invoice-a"), finance));
+
+        assertEquals("收款金额不能超过关联发票的剩余可关联金额", exception.getMessage());
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+    }
+
+    @Test
+    void shouldRejectReceiptWhenInvoiceCapacityIsFullyAllocated() {
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(caseRecord());
+        allowFinanceSubmission(finance);
+        when(invoices.selectOne(any())).thenReturn(issuedInvoice("invoice-a", "100.00"));
+        when(transactions.selectList(any())).thenReturn(List.of(
+                receipt(CaseFinanceRules.CONFIRMED, "100.00")));
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> service.submitTransaction(
+                receiptRequest("0.01", CaseFinanceRules.INVOICE_ISSUED, "invoice-a"), finance));
+
+        assertEquals("收款金额不能超过关联发票的剩余可关联金额", exception.getMessage());
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+    }
+
+    @Test
+    void shouldAcceptExactInvoiceCapacityAndIgnoreRejectedOrCanceledReceipts() {
+        CaseRecord row = caseRecord();
+        CaseFinanceTransaction pending = receipt(CaseFinanceRules.PENDING, "40.00");
+        CaseFinanceTransaction rejected = transaction(CaseFinanceRules.RECEIPT, "999.00",
+                CaseFinanceRules.REJECTED, CaseFinanceRules.SETTLEMENT_CANCELED);
+        CaseFinanceTransaction canceled = transaction(CaseFinanceRules.RECEIPT, "999.00",
+                CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_CANCELED);
+        AtomicReference<CaseFinanceTransaction> savedReceipt = new AtomicReference<>();
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        allowFinanceSubmission(finance);
+        when(transactions.selectList(any())).thenAnswer(invocation -> {
+            var rows = new java.util.ArrayList<>(List.of(pending, rejected, canceled));
+            if (savedReceipt.get() != null) rows.add(savedReceipt.get());
+            return rows;
+        });
+        when(transactions.insert(any())).thenAnswer(invocation -> {
+            savedReceipt.set(invocation.getArgument(0));
+            return 1;
+        });
+        when(invoices.selectOne(any())).thenReturn(issuedInvoice("invoice-a", "100.00"));
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(records.update(isNull(), any())).thenReturn(1);
+
+        service.submitTransaction(receiptRequest("60.00", null, "invoice-a"), finance);
+
+        assertEquals(CaseFinanceRules.INVOICE_ISSUED, savedReceipt.get().getInvoiceStatus());
+        assertEquals("invoice-a", savedReceipt.get().getInvoiceId());
+        assertEquals(new BigDecimal("60.00"), savedReceipt.get().getAmount());
+        verify(transactions).insert(savedReceipt.get());
     }
 
     @Test
@@ -340,6 +424,36 @@ class CaseFinanceServiceTest {
     }
 
     @Test
+    void shouldRejectRegularAllocationPaymentAboveItsUnpaidBalance() {
+        CaseRecord row = caseRecord();
+        CaseInvoiceAllocation allocation = new CaseInvoiceAllocation();
+        allocation.setId("allocation-a");
+        allocation.setInvoiceId("invoice-a");
+        allocation.setPayableTotal(new BigDecimal("100.00"));
+        allocation.setReservePayable(new BigDecimal("20.00"));
+        allocation.setReservePaid(new BigDecimal("10.00"));
+        CaseInvoice invoice = issuedInvoice("invoice-a", "100.00");
+        CaseFinanceTransaction priorRegularPayment = transaction(CaseFinanceRules.ALLOCATION_PAYMENT, "65.00",
+                CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
+        priorRegularPayment.setAllocationId("allocation-a");
+
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(allocations.selectOne(any())).thenReturn(allocation);
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(transactions.selectList(any())).thenReturn(List.of(), List.of(priorRegularPayment));
+        var request = new CaseFinanceRequest.CompleteReservePayment(CASE_ID, 4L, "allocation-a",
+                new BigDecimal("15.01"), java.time.LocalDateTime.now(), null, false, null);
+
+        var exception = assertThrows(IllegalArgumentException.class,
+                () -> service.completeReservePayment(request, finance));
+
+        assertEquals("支付金额不能超过该分配主体的未付普通款", exception.getMessage());
+        verify(allocations, never()).updateById(any(CaseInvoiceAllocation.class));
+        verify(transactions, never()).insert(any(CaseFinanceTransaction.class));
+    }
+
+    @Test
     void shouldKeepPaidReserveForFullyVoidedInvoice() {
         CaseRecord row = caseRecord();
         CaseInvoiceAllocation allocation = new CaseInvoiceAllocation();
@@ -360,6 +474,28 @@ class CaseFinanceServiceTest {
 
         assertEquals(new BigDecimal("25.00"), result.getSummary().getPaidReserve());
         assertEquals(BigDecimal.ZERO, result.getSummary().getPayableReserve());
+    }
+
+    @Test
+    void shouldExposeAllocatedReceiptAmountIncludingPendingReceiptsBeforeRefunds() {
+        when(access.require(CASE_ID, finance, false, null)).thenReturn(caseRecord());
+        allowFinanceSubmission(finance);
+        var invoice = new CaseInvoiceVO();
+        invoice.setId("invoice-a");
+        var unused = new CaseInvoiceVO();
+        unused.setId("invoice-b");
+        when(invoiceService.list(CASE_ID, finance)).thenReturn(List.of(invoice, unused));
+        var linked = List.of(receipt(CaseFinanceRules.CONFIRMED, "70.00"), receipt(CaseFinanceRules.PENDING, "30.00"),
+                receipt(CaseFinanceRules.REJECTED, "20.00"),
+                transaction(CaseFinanceRules.REFUND, "10.00", CaseFinanceRules.APPROVED, CaseFinanceRules.COMPLETED),
+                transaction(CaseFinanceRules.RECEIPT, "15.00", CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_CANCELED));
+        linked.forEach(item -> item.setInvoiceId(invoice.getId()));
+        when(transactions.selectList(any())).thenReturn(linked);
+
+        var detail = service.detail(CASE_ID, finance);
+
+        assertEquals(new BigDecimal("100.00"), detail.getInvoices().get(0).getAllocatedReceiptAmount());
+        assertEquals(0, BigDecimal.ZERO.compareTo(detail.getInvoices().get(1).getAllocatedReceiptAmount()));
     }
 
     @Test
@@ -406,6 +542,7 @@ class CaseFinanceServiceTest {
         assertTrue(result.getTransactions().isEmpty());
         assertTrue(result.getPendingTransactions().isEmpty());
         assertEquals(1, result.getInvoices().size());
+        assertNull(result.getInvoices().get(0).getAllocatedReceiptAmount());
         assertEquals(List.of(userId), result.getInvoices().get(0).getAllocations().stream()
                 .map(CaseInvoiceAllocationVO::getSubjectId).toList());
         verify(transactions, never()).selectList(any());
@@ -477,12 +614,104 @@ class CaseFinanceServiceTest {
         verifyNoInteractions(access, transactions, notifications);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "receipt,issued,invoice-a",
+            "receipt,issued,",
+            "receipt,,invoice-a",
+            "receipt,'',invoice-a",
+            "receipt,'   ',invoice-a",
+            "refund,issued,invoice-a",
+            "invoice_void,issued,invoice-a",
+            "invoice_refund,issued,invoice-a"
+    })
+    void financeManagerCannotEditOrDeleteInvoicedTransaction(String type, String invoiceStatus, String invoiceId) {
+        CaseFinanceTransaction invoiced = transaction(type, "100.00", CaseFinanceRules.APPROVED,
+                CaseFinanceRules.SETTLEMENT_COMPLETED);
+        invoiced.setInvoiceStatus(invoiceStatus);
+        invoiced.setInvoiceId(invoiceId);
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(caseRecord());
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(invoiced);
+        var update = new CaseFinanceRequest.UpdateTransaction(CASE_ID, 4L, RECEIPT_ID, BigDecimal.ONE,
+                CaseFinanceRules.LAWYER_FEE, "更正付款方", null, null, java.time.LocalDateTime.now(),
+                "bank_transfer", CaseFinanceRules.INVOICE_UNISSUED, null, null, 0, null, null, null, null);
+
+        var editError = assertThrows(IllegalArgumentException.class, () -> service.updateTransaction(update, finance));
+        var deleteError = assertThrows(IllegalArgumentException.class, () -> service.deleteTransaction(
+                new CaseFinanceRequest.DeleteTransaction(CASE_ID, 4L, RECEIPT_ID), finance));
+
+        assertEquals("已开票的收支明细不可编辑或删除", editError.getMessage());
+        assertEquals(editError.getMessage(), deleteError.getMessage());
+        assertEquals(new BigDecimal("100.00"), invoiced.getAmount());
+        assertEquals(invoiceStatus, invoiced.getInvoiceStatus());
+        assertEquals(invoiceId, invoiced.getInvoiceId());
+        verify(transactions, never()).updateById(any(CaseFinanceTransaction.class));
+        verify(transactions, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, invoices, summaries, actions, records);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "issued,invoice-a,issued,false",
+            "issued,,issued,false",
+            ",invoice-a,issued,false",
+            "'   ',invoice-a,issued,false",
+            "unissued,,unissued,true",
+            "unissued,invoice-a,unissued,true",
+            ",,unissued,true"
+    })
+    void shouldExposeReceiptModificationCapabilitiesForInvoiceStatus(String invoiceStatus, String invoiceId,
+                                                                      String expectedStatus, boolean canModify) {
+        CaseFinanceTransaction transaction = transaction(CaseFinanceRules.RECEIPT, "100.00",
+                CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
+        transaction.setInvoiceStatus(invoiceStatus);
+        transaction.setInvoiceId(invoiceId);
+        when(access.require(CASE_ID, finance, false, null)).thenReturn(caseRecord());
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectList(any())).thenReturn(List.of(transaction));
+
+        var detail = service.detail(CASE_ID, finance);
+        var result = detail.getTransactions().get(0);
+
+        assertEquals(expectedStatus, result.getInvoiceStatus());
+        assertEquals(canModify, result.isCanEdit());
+        assertEquals(canModify, result.isCanDelete());
+    }
+
+    @Test
+    void financeManagerCanEditUnissuedReceipt() {
+        CaseFinanceTransaction receipt = transaction(CaseFinanceRules.RECEIPT, "50.00",
+                CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
+        receipt.setInvoiceStatus(CaseFinanceRules.INVOICE_UNISSUED);
+        when(access.require(CASE_ID, finance, true, null)).thenReturn(caseRecord());
+        when(roles.isFinanceManager(finance)).thenReturn(true);
+        when(transactions.selectOne(any())).thenReturn(receipt);
+        when(transactions.selectList(any())).thenReturn(List.of(receipt));
+        when(intakeFees.selectOne(any())).thenReturn(intakeFee());
+        when(summaries.selectOne(any())).thenReturn(summary());
+        when(records.update(isNull(), any())).thenReturn(1);
+        var request = new CaseFinanceRequest.UpdateTransaction(CASE_ID, 4L, RECEIPT_ID, new BigDecimal("60.00"),
+                CaseFinanceRules.LAWYER_FEE, "更正付款方", null, null, java.time.LocalDateTime.now(),
+                "bank_transfer", CaseFinanceRules.INVOICE_UNISSUED, null, null, 0, null, null, null, null);
+
+        var result = service.updateTransaction(request, finance);
+
+        assertEquals(new BigDecimal("60.00"), receipt.getAmount());
+        assertEquals(CaseFinanceRules.INVOICE_UNISSUED, receipt.getInvoiceStatus());
+        assertTrue(result.getTransactions().get(0).isCanEdit());
+        assertTrue(result.getTransactions().get(0).isCanDelete());
+        verify(transactions).updateById(receipt);
+        assertEquals(5L, result.getRevision());
+    }
+
     @Test
     void financeManagerCanDeleteTransactionAndRefreshSummary() {
         CaseRecord row = caseRecord();
         CaseFinanceTransaction transaction = transaction(CaseFinanceRules.RECEIPT, "100.00",
                 CaseFinanceRules.APPROVED, CaseFinanceRules.SETTLEMENT_COMPLETED);
         transaction.setInvoiceId(null);
+        transaction.setInvoiceStatus(CaseFinanceRules.INVOICE_UNISSUED);
         when(access.require(CASE_ID, finance, true, null)).thenReturn(row);
         when(roles.isFinanceManager(finance)).thenReturn(true);
         when(transactions.selectOne(any())).thenReturn(transaction);
@@ -627,6 +856,12 @@ class CaseFinanceServiceTest {
         return new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, type, new BigDecimal(amount),
                 null, "付款方", "1234567890", "开户行", null, null, null, invoiceId,
                 null, null, null, null, "测试退款原因", "request-" + type, null);
+    }
+
+    private CaseFinanceRequest.SubmitTransaction receiptRequest(String amount, String invoiceStatus, String invoiceId) {
+        return new CaseFinanceRequest.SubmitTransaction(CASE_ID, 4L, CaseFinanceRules.RECEIPT,
+                new BigDecimal(amount), CaseFinanceRules.LAWYER_FEE, "付款方", null, null,
+                null, null, invoiceStatus, invoiceId, null, null, null, null, null, "receipt-request", null);
     }
 
     private static CaseFinanceTransaction transaction(String type, String amount, String approvalStatus,

@@ -34,7 +34,8 @@ export interface CaseRiskTodo {
   caseNo: string;
   caseTitle: string;
   stageCode: 'intake' | 'contract' | 'closing' | 'receipt'
-    | 'contract_application' | 'letter_application' | 'invoice_application' | 'invoice_allocation';
+    | 'contract_application' | 'letter_application' | 'invoice_application' | 'invoice_allocation'
+    | 'invoice_allocation_adjustment';
   requestType?: CaseApplicationRequestType | CaseFinanceTransactionType;
   requestId?: string;
   submitterName?: string;
@@ -57,7 +58,7 @@ export function getCaseRiskTodoOpenPayload(record: CaseRiskTodo): CaseTodoOpenPa
   }
   const applicationTypes: Partial<Record<CaseRiskTodo['stageCode'], CaseApplicationRequestType>> = {
     contract_application: 'contract', letter_application: 'letter', invoice_application: 'invoice',
-    invoice_allocation: 'invoice',
+    invoice_allocation: 'invoice', invoice_allocation_adjustment: 'invoice',
   };
   const requestType = isCaseApplicationRequestType(record.requestType)
     ? record.requestType : applicationTypes[record.stageCode];

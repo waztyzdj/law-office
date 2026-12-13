@@ -82,7 +82,6 @@ public class UserReq extends BaseReq {
     /**
      * 身份证号
      */
-    @Pattern(regexp = "^$|(^\\d{15}$)|(^\\d{17}[\\dXx]$)", message = "身份证号格式不正确")
     private String idCard;
 
     /**

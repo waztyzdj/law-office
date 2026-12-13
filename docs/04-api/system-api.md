@@ -14,6 +14,7 @@
 | 字典 | `/dict` | `SysDictController` |
 | 字典明细 | `/dictItem` | `SysDictItemController` |
 | 通用类型 | `/category` | `SysCategoryController` |
+| 配置项 | `/config` | `SysConfigController` |
 | 文件 | `/files` | `SysFilesController` |
 
 每个资源默认支持：
@@ -27,6 +28,10 @@
 - `POST /batchDelete`
 - `POST /import`
 - `POST /export`
+
+用户单笔保存、批量保存和 Excel 导入均校验非空 `idCard`。支持 18 位居民身份证和旧版 15 位号码，检查省级地址码和出生日期，18 位号码还须通过校验位检查，末位 `X` 大小写均可。批量保存或导入遇到无效号码时，在写入前拒绝该批数据。
+
+配置项复用上述通用 CRUD。`POST /config/page` 分页查询，`POST /config/save` 新增或编辑，`POST /config/delete` 逻辑删除；查询和写入均按当前租户隔离，页面路径为 `/system/config`。业务服务通过 `ISysConfigService.getRetentionRatio(String tenantId)` 读取预留款比例。缺失时返回 `BigDecimal.ZERO`，存在的 `RetentionRatio` 值仅接受 0 至 1 且最多 8 位小数。
 
 ## 文件扩展接口
 

@@ -11,6 +11,8 @@ public final class CaseApplicationRules {
     public static final String REQUEST_CONTRACT="contract", REQUEST_LETTER="letter", REQUEST_INVOICE="invoice";
     public static final String CONTRACT_TASK_STAGE="contract_application",
             LETTER_TASK_STAGE="letter_application", INVOICE_TASK_STAGE="invoice_application",
-            INVOICE_ALLOCATION_TASK_STAGE="invoice_allocation";
+            INVOICE_ALLOCATION_TASK_STAGE="invoice_allocation",
+            INVOICE_ALLOCATION_ADJUSTMENT_TASK_STAGE="invoice_allocation_adjustment";
+    public static final String INVOICE_ALLOCATION_RESUBMIT="invoice_allocation_resubmit";
     public static final String INVOICE_APPROVE="invoice_approve", INVOICE_REJECT="invoice_reject";
 }

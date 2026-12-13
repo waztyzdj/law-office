@@ -5,10 +5,12 @@ import com.lawoffice.framework.config.TenantContextHolder;
 import com.lawoffice.system.entity.SysCategory;
 import com.lawoffice.system.entity.SysDict;
 import com.lawoffice.system.entity.SysDictItem;
+import com.lawoffice.system.entity.SysConfig;
 import com.lawoffice.system.entity.Tenant;
 import com.lawoffice.system.mapper.SysCategoryMapper;
 import com.lawoffice.system.mapper.SysDictItemMapper;
 import com.lawoffice.system.mapper.SysDictMapper;
+import com.lawoffice.system.mapper.SysConfigMapper;
 import com.lawoffice.system.mapper.TenantMapper;
 import com.lawoffice.system.service.ITenantDefaultDataSyncService;
 import lombok.extern.slf4j.Slf4j;
@@ -38,17 +40,20 @@ public class TenantDefaultDataSyncServiceImpl implements ITenantDefaultDataSyncS
     private final SysDictMapper sysDictMapper;
     private final SysDictItemMapper sysDictItemMapper;
     private final SysCategoryMapper sysCategoryMapper;
+    private final SysConfigMapper sysConfigMapper;
 
     public TenantDefaultDataSyncServiceImpl(
             TenantMapper tenantMapper,
             SysDictMapper sysDictMapper,
             SysDictItemMapper sysDictItemMapper,
-            SysCategoryMapper sysCategoryMapper, WorkbenchCardMapper workbenchCardMapper) {
+            SysCategoryMapper sysCategoryMapper, WorkbenchCardMapper workbenchCardMapper,
+            SysConfigMapper sysConfigMapper) {
         this.workbenchCardMapper = workbenchCardMapper;
         this.tenantMapper = tenantMapper;
         this.sysDictMapper = sysDictMapper;
         this.sysDictItemMapper = sysDictItemMapper;
         this.sysCategoryMapper = sysCategoryMapper;
+        this.sysConfigMapper = sysConfigMapper;
     }
 
     @Override
@@ -62,7 +67,53 @@ public class TenantDefaultDataSyncServiceImpl implements ITenantDefaultDataSyncS
         syncDefaultDictionariesToTenant(tenantId, resolvedOperator);
         syncDefaultCategoriesToTenant(tenantId, resolvedOperator);
         syncDefaultWorkbenchCardsToTenant(tenantId, resolvedOperator);
-        log.info("Default dictionary, category and workbench cards synced to tenant: {}", tenantId);
+        syncDefaultConfigsToTenant(tenantId, resolvedOperator);
+        log.info("Default dictionary, category, config and workbench cards synced to tenant: {}", tenantId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void syncDefaultConfigToAllTenants(String configId, String operator) {
+        if (!StringUtils.hasText(configId)) return;
+        SysConfig source = runWithTenant(SYSTEM_TENANT_ID, () -> sysConfigMapper.selectById(configId));
+        if (source == null || isDeleted(source.getDeleteFlag()) || !StringUtils.hasText(source.getConfigCode())) return;
+        for (Tenant tenant : getEnabledBusinessTenants()) {
+            ensureConfigInTenant(source, tenant.getId(), resolveOperator(operator));
+        }
+    }
+
+    /** 配置项与字典采用相同默认租户模板，在租户初始化时复制并按编码幂等补齐。 */
+    private void syncDefaultConfigsToTenant(String tenantId, String operator) {
+        List<SysConfig> sources = runWithTenant(SYSTEM_TENANT_ID, () -> sysConfigMapper.selectList(
+                new LambdaQueryWrapper<SysConfig>().eq(SysConfig::getTenantId, SYSTEM_TENANT_ID)
+                        .eq(SysConfig::getDeleteFlag, 0).orderByAsc(SysConfig::getId)));
+        for (SysConfig source : sources) {
+            ensureConfigInTenant(source, tenantId, operator);
+        }
+    }
+
+    /** 保留目标租户有效配置值，恢复已删除的同编码配置或插入缺失模板。 */
+    private void ensureConfigInTenant(SysConfig source, String tenantId, String operator) {
+        SysConfig existing = runWithTenant(tenantId, () -> sysConfigMapper.selectOne(
+                new LambdaQueryWrapper<SysConfig>().eq(SysConfig::getTenantId, tenantId)
+                        .eq(SysConfig::getConfigCode, source.getConfigCode())));
+        if (existing != null) {
+            if (isDeleted(existing.getDeleteFlag())) {
+                existing.setConfigName(source.getConfigName());
+                existing.setConfigValue(source.getConfigValue());
+                fillRestoreFields(existing, operator);
+                runWithTenant(tenantId, () -> sysConfigMapper.updateById(existing));
+            }
+            return;
+        }
+        SysConfig target = new SysConfig();
+        target.setId(newId());
+        target.setTenantId(tenantId);
+        target.setConfigCode(source.getConfigCode());
+        target.setConfigName(source.getConfigName());
+        target.setConfigValue(source.getConfigValue());
+        fillCreateFields(target, operator);
+        runWithTenant(tenantId, () -> sysConfigMapper.insert(target));
     }
 
     @Override

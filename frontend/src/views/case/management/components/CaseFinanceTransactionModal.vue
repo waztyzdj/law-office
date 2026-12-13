@@ -61,7 +61,62 @@ const form = reactive({
   refundReason: "",
   remark: "",
 });
+const feeTypeOptions = computed(() => {
+  const options = [{ label: "律师费", value: "lawyer_fee" }];
+  if (form.feeType && !options.some((option) => option.value === form.feeType)) {
+    options.unshift({ label: "其他", value: form.feeType });
+  }
+  return options;
+});
+const paymentMethodOptions = computed(() => {
+  const options = [
+    { label: "银行转账", value: "bank_transfer" },
+    { label: "现金", value: "cash" },
+    { label: "微信支付", value: "wechat" },
+    { label: "支付宝", value: "alipay" },
+    { label: "其他", value: "other" },
+  ];
+  if (form.paymentMethod && !options.some((option) => option.value === form.paymentMethod)) {
+    options.unshift({ label: "其他", value: form.paymentMethod });
+  }
+  return options;
+});
+const invoiceStatusOptions = computed(() => {
+  const options = [
+    { label: "未开票", value: "unissued" },
+    { label: "已开票", value: "issued" },
+  ];
+  if (form.invoiceStatus && !options.some((option) => option.value === form.invoiceStatus)) {
+    options.unshift({ label: "未知", value: form.invoiceStatus });
+  }
+  return options;
+});
 
+const editableReceiptCredit = computed(() => {
+  const item = record.value;
+  if (viewMode.value !== "edit" || item?.transactionType !== "receipt" ||
+      item.settlementStatus === "canceled") return 0;
+  const occupiesInvoice = item.approvalStatus == null
+    ? ["pending", "confirmed"].includes(item.transactionStatus)
+    : ["pending", "approved"].includes(item.approvalStatus);
+  return occupiesInvoice ? Math.round(Number(item.amount) * 100) : 0;
+});
+const receiptInvoiceOptions = computed(() =>
+  (props.detail?.invoices ?? [])
+    .filter((invoice) => ["approved", "issued"].includes(invoice.invoiceStatus))
+    .map((invoice) => {
+      const credit = invoice.id === record.value?.invoiceId ? editableReceiptCredit.value : 0;
+      const remainingCents = invoice.allocatedReceiptAmount == null ? 0 : Math.max(0,
+        Math.round(invoice.invoiceAmount * 100) - Math.round(invoice.allocatedReceiptAmount * 100) + credit,
+      );
+      return {
+        label: `${invoiceTitle(invoice)} · 可关联 ¥${(remainingCents / 100).toFixed(2)}`,
+        value: invoice.id,
+        disabled: remainingCents === 0,
+        remainingCents,
+      };
+    }),
+);
 const invoiceOptions = computed(() =>
   (props.detail?.invoices ?? [])
     .filter((invoice) =>
@@ -133,11 +188,6 @@ function availableInvoiceRefund(invoice: CaseInvoiceRecord) {
     .reduce((total, transaction) => total + Number(transaction.amount ?? 0), 0);
   return Math.max(Number(invoice.receivedAmount ?? 0) - reserved, 0);
 }
-const saveStatusLabels: Record<string, string> = {
-  pending: "待处理",
-  approved: "已保存",
-  rejected: "需完善",
-};
 const settlementLabels: Record<string, string> = {
   pending: "待处理",
   completed: "已完成",
@@ -172,6 +222,10 @@ function handleTransactionTypeChange(value: unknown) {
   ) {
     resetForm(value as CaseFinanceTransactionType);
   }
+}
+
+function handleInvoiceStatusChange(value: unknown) {
+  if (value !== "issued") form.invoiceId = undefined;
 }
 
 function openCreate(type: CaseFinanceTransactionType) {
@@ -209,8 +263,10 @@ function openEdit(item: CaseFinanceTransaction) {
     bankName: item.bankName ?? "",
     occurredAt: item.occurredAt?.replace("T", " "),
     paymentMethod: item.paymentMethod ?? "",
-    invoiceStatus: item.invoiceStatus ?? "unissued",
-    invoiceId: item.invoiceId,
+    invoiceStatus: item.invoiceStatus || (item.invoiceId ? "issued" : "unissued"),
+    invoiceId: item.transactionType === "receipt" && item.invoiceStatus === "unissued"
+      ? undefined
+      : item.invoiceId,
     voidAmount: item.voidAmount == null ? undefined : Number(item.voidAmount),
     reserveFlag: item.reserveFlag === 1,
     reserveAmount:
@@ -238,6 +294,17 @@ function validateForm() {
     if (!form.occurredAt || !form.paymentMethod) {
       message.warning("请填写到账时间和支付方式");
       return false;
+    }
+    if (form.invoiceStatus === "issued") {
+      const invoice = receiptInvoiceOptions.value.find((option) => option.value === form.invoiceId);
+      if (!invoice) {
+        message.warning("请选择关联发票");
+        return false;
+      }
+      if (Math.round(Number(form.amount) * 100) > invoice.remainingCents) {
+        message.warning(`该发票剩余可关联金额为 ¥${(invoice.remainingCents / 100).toFixed(2)}`);
+        return false;
+      }
     }
     if (
       form.reserveFlag &&
@@ -333,12 +400,9 @@ async function submit() {
         form.transactionType === "receipt" ? form.paymentMethod : undefined,
       invoiceStatus:
         form.transactionType === "receipt" ? form.invoiceStatus : undefined,
-      invoiceId:
-        isInvoiceOperation.value ||
-        form.transactionType === "receipt" ||
-        form.transactionType === "refund"
-          ? form.invoiceId
-          : undefined,
+      invoiceId: form.transactionType === "receipt" && form.invoiceStatus !== "issued"
+        ? undefined
+        : form.invoiceId,
       voidAmount: isInvoiceOperation.value
         ? Number(form.voidAmount)
         : undefined,
@@ -447,7 +511,7 @@ defineExpose({ openCreate, openDetail, openEdit });
           ><Select
             v-model:value="form.feeType"
             :disabled="saving"
-            :options="[{ label: '律师费', value: 'lawyer_fee' }]"
+            :options="feeTypeOptions"
         /></FormItem>
         <FormItem label="收款金额" required
           ><InputNumber
@@ -472,30 +536,22 @@ defineExpose({ openCreate, openDetail, openEdit });
           ><Select
             v-model:value="form.paymentMethod"
             :disabled="saving"
-            :options="[
-              { label: '银行转账', value: 'bank_transfer' },
-              { label: '现金', value: 'cash' },
-              { label: '微信支付', value: 'wechat' },
-              { label: '支付宝', value: 'alipay' },
-              { label: '其他', value: 'other' },
-            ]"
+            :options="paymentMethodOptions"
         /></FormItem>
         <FormItem label="开票情况"
           ><Select
             v-model:value="form.invoiceStatus"
             :disabled="saving"
-            :options="[
-              { label: '未开票', value: 'unissued' },
-              { label: '已开票', value: 'issued' },
-            ]"
+            :options="invoiceStatusOptions"
+            @change="handleInvoiceStatusChange"
         /></FormItem>
-        <FormItem label="关联发票"
+        <FormItem v-if="form.invoiceStatus === 'issued'" label="关联发票" required
           ><Select
             v-model:value="form.invoiceId"
-            allow-clear
-            :options="invoiceOptions"
+            :options="receiptInvoiceOptions"
             :disabled="saving"
-            placeholder="可选，选择后统计至对应发票"
+            placeholder="请选择关联发票"
+            not-found-content="暂无可关联发票"
         /></FormItem>
         <FormItem label="预留提取"
           ><Radio.Group v-model:value="form.reserveFlag" :disabled="saving"
@@ -636,7 +692,7 @@ defineExpose({ openCreate, openDetail, openEdit });
         <DescriptionsItem label="收支类型">{{
           transactionTypeLabels[
             selectedRecord.transactionType as CaseFinanceTransactionType
-          ] || selectedRecord.transactionType
+          ] || "其他收支"
         }}</DescriptionsItem>
         <DescriptionsItem
           :label="
@@ -700,15 +756,10 @@ defineExpose({ openCreate, openDetail, openEdit });
           selectedRecord.createTime?.replace("T", " ") ||
           ""
         }}</DescriptionsItem>
-        <DescriptionsItem label="保存状态">{{
-          saveStatusLabels[selectedRecord.approvalStatus ?? ""] ||
-          selectedRecord.approvalStatus ||
-          ""
-        }}</DescriptionsItem>
         <DescriptionsItem label="结算状态">{{
-          settlementLabels[selectedRecord.settlementStatus ?? ""] ||
-          selectedRecord.settlementStatus ||
-          ""
+          selectedRecord.settlementStatus
+            ? settlementLabels[selectedRecord.settlementStatus] || "未知"
+            : ""
         }}</DescriptionsItem>
         <DescriptionsItem label="申请原因">{{
           selectedRecord.refundReason || ""

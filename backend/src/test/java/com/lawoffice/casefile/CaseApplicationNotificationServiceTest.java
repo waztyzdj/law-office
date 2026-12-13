@@ -73,6 +73,38 @@ class CaseApplicationNotificationServiceTest {
     }
 
     @Test
+    void shouldReturnInvoiceAllocationAdjustmentToTheLeadLawyer() throws Exception {
+        service.sendAllocationAdjustment(row(), "invoice-a", "lead-lawyer", context);
+
+        var request = ArgumentCaptor.forClass(SendMessageReq.class);
+        verify(messages).sendMessage(request.capture(), eq(context.getUsername()));
+        assertEquals(List.of("lead-lawyer"), request.getValue().getReceiverIds());
+        var action = request.getValue().getActions().get(0);
+        assertEquals("调整分配", action.getActionName());
+        assertEquals("case_invoice_application", action.getBizType());
+        assertEquals("invoice-a", action.getBizId());
+        assertEquals("/case/management", action.getRoutePath());
+        var query = json.readTree(action.getRouteQuery());
+        assertEquals("case-a", query.get("caseId").asText());
+        assertEquals("invoice", query.get("requestType").asText());
+        assertEquals("invoice-a", query.get("requestId").asText());
+        verifyNoInteractions(reviewers);
+    }
+
+    @Test
+    void shouldRejectAllocationAdjustmentWithoutATenantLeadLawyer() {
+        var foreign = row();
+        foreign.setTenantId("other-tenant");
+
+        assertThrows(IllegalArgumentException.class, () ->
+                service.sendAllocationAdjustment(row(), "invoice-a", " ", context));
+        assertThrows(IllegalArgumentException.class, () ->
+                service.sendAllocationAdjustment(foreign, "invoice-a", "lead-lawyer", context));
+
+        verifyNoInteractions(messages, actions, reviewers);
+    }
+
+    @Test
     void shouldRefuseAnUnownedApplicationQueueOrUnknownBusinessType() {
         when(reviewers.financeReviewerIds(context)).thenReturn(List.of());
         when(reviewers.riskReviewerIds(context)).thenReturn(List.of());

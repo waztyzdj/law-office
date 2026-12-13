@@ -89,6 +89,47 @@ export interface CaseInvoiceOptions {
   addresses: CaseInvoiceAddress[];
   currentUserId: string;
   allocationMembers: CaseInvoiceAllocationMember[];
+  unlinkedReceipts?: CaseInvoiceReceiptOption[];
+}
+
+export interface CaseInvoiceReviewOptions {
+  contracts: CaseInvoiceContractOption[];
+  unlinkedReceipts: CaseInvoiceReceiptOption[];
+  addresses: CaseInvoiceAddress[];
+}
+
+export interface CaseInvoiceReceiptOption {
+  id: string;
+  amount: number;
+  counterpartyName?: string;
+  occurredAt?: string;
+}
+
+export interface CaseInvoiceSupplement {
+  paid?: boolean;
+  payer?: string;
+  paidAt?: string;
+  email?: string;
+  contractId?: string;
+  receiptIds?: string[];
+  collectionMethod?: 'pickup' | 'courier';
+  pickupLocation?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  province?: string;
+  city?: string;
+  district?: string;
+  detailAddress?: string;
+  postalCode?: string;
+}
+
+export interface CaseInvoiceAllocationPayment {
+  id: string;
+  amount: number;
+  reserveFlag: boolean;
+  occurredAt: string;
+  remark?: string;
+  operatorName?: string;
 }
 
 export interface CaseInvoiceAllocationMember {
@@ -109,15 +150,19 @@ export interface CaseInvoiceAllocation {
   allocationRatio?: number;
   allocationAmount?: number;
   payableTotal?: number;
+  paidTotal?: number;
   reservePayable?: number;
   reservePaid?: number;
+  remainingRegular?: number;
+  remainingReserve?: number;
   consentStatus?: string;
   consentAt?: string;
   consentComment?: string;
   canConfirm?: boolean;
+  payments?: CaseInvoiceAllocationPayment[];
 }
 
-export interface CaseInvoiceApplyRequest {
+export interface CaseInvoiceApplyRequest extends CaseInvoiceSupplement {
   caseId: string;
   revision: number;
   partyId: string;
@@ -132,22 +177,15 @@ export interface CaseInvoiceApplyRequest {
   quantity: number;
   unit?: string;
   specification?: string;
-  paid: boolean;
-  payer?: string;
-  paidAt?: string;
-  email?: string;
-  contractId?: string;
-  collectionMethod: 'pickup' | 'courier';
-  pickupLocation?: string;
-  recipientName?: string;
-  recipientPhone?: string;
-  province?: string;
-  city?: string;
-  district?: string;
-  detailAddress?: string;
-  postalCode?: string;
   remark?: string;
   financeRemark?: string;
+}
+
+export interface ResubmitCaseInvoiceAllocationRequest {
+  id: string;
+  revision: number;
+  allocationMode: CaseInvoiceApplyRequest['allocationMode'];
+  allocations: CaseInvoiceApplyRequest['allocations'];
 }
 
 export interface CaseInvoiceRecord {
@@ -168,12 +206,16 @@ export interface CaseInvoiceRecord {
   allocationMode?: 'ratio' | 'amount';
   allocations?: CaseInvoiceAllocation[];
   canConfirmAllocation?: boolean;
+  canResubmitAllocation?: boolean;
   canEditIssueInfo?: boolean;
+  canRegisterPayment?: boolean;
   canDownload?: boolean;
   invoiceFileName?: string;
   invoiceFileNo?: string;
   receivableAmount?: number;
   receivedAmount?: number;
+  allocatedReceiptAmount?: number;
+  receiptIds?: string[];
 }
 
 export interface UpdateCaseInvoiceIssueRequest {
@@ -236,6 +278,8 @@ export interface CompleteCaseReservePaymentRequest {
   amount: number;
   occurredAt: string;
   remark?: string;
+  reserveFlag?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface CaseInvoiceAddress {
@@ -271,8 +315,14 @@ export const confirmCaseReceipt = (request: {
 export const getCaseInvoiceOptions = (id: string) =>
   requestClient.post<CaseInvoiceOptions>('/case/finance/invoice/options', { id });
 
+export const getCaseInvoiceReviewOptions = (id: string) =>
+  requestClient.post<CaseInvoiceReviewOptions>('/case/finance/invoice/review/options', { id });
+
 export const applyCaseInvoice = (request: CaseInvoiceApplyRequest) =>
   requestClient.post<CaseInvoiceRecord>('/case/finance/invoice/apply', request);
+
+export const resubmitCaseInvoiceAllocation = (request: ResubmitCaseInvoiceAllocationRequest) =>
+  requestClient.post<CaseInvoiceRecord>('/case/finance/invoice/allocation/resubmit', request);
 
 export const listCaseInvoices = (id: string) =>
   requestClient.post<CaseInvoiceRecord[]>('/case/finance/invoice/list', { id });

@@ -5,6 +5,7 @@ import lombok.Getter;
 import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Getter
 @Setter
@@ -20,8 +21,15 @@ public class CaseInvoiceAllocationVO extends BaseVO {
     private BigDecimal payableTotal;
     private BigDecimal reservePayable;
     private BigDecimal reservePaid;
+    private BigDecimal paidTotal;
+    private BigDecimal remainingRegular;
+    private BigDecimal remainingReserve;
+    private List<Payment> payments;
     private String consentStatus;
     private LocalDateTime consentAt;
     private String consentComment;
     private Boolean canConfirm;
+
+    public record Payment(String id, BigDecimal amount, boolean reserveFlag, LocalDateTime occurredAt,
+                          String remark, String operatorName) {}
 }

@@ -94,6 +94,9 @@ sql/*.sql
 !sql/case_lifecycle_workbench_upgrade.sql
 !sql/case_contract_application_upgrade.sql
 !sql/case_invoice_application_upgrade.sql
+!sql/case_invoice_finance_upgrade.sql
+!sql/case_invoice_allocation_return_upgrade.sql
+!sql/sys_config_upgrade.sql
 !sql/case_application_review_upgrade.sql
 !sql/案件函件类型字典初始化.sql
 !sql/case_letter_content_upgrade.sql

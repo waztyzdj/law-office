@@ -83,6 +83,7 @@ public class TodoCardDataProvider extends AbstractWorkbenchCardDataProvider impl
                 case CaseApplicationRules.LETTER_TASK_STAGE -> "函件申请审核";
                 case CaseApplicationRules.INVOICE_TASK_STAGE -> "发票申请审核";
                 case CaseApplicationRules.INVOICE_ALLOCATION_TASK_STAGE -> "发票分配确认";
+                case CaseApplicationRules.INVOICE_ALLOCATION_ADJUSTMENT_TASK_STAGE -> "发票分配调整";
                 case CaseRules.STAGE_INTAKE -> "收案风控审核";
                 case CaseRules.STAGE_CONTRACT -> "合同风控审核";
                 case CaseRules.STAGE_CLOSING -> "结案风控审核";

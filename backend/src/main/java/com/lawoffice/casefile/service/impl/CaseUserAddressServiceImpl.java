@@ -8,6 +8,7 @@ import com.lawoffice.casefile.constant.CaseRules;
 import com.lawoffice.casefile.mapper.CaseInvoiceAddressMapper;
 import com.lawoffice.casefile.req.CaseInvoiceAddressRequest;
 import com.lawoffice.casefile.service.ICaseAccessService;
+import com.lawoffice.casefile.service.ICaseReviewAccessService;
 import com.lawoffice.casefile.service.ICaseUserAddressService;
 import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
 import com.lawoffice.framework.dto.RequestContext;
@@ -25,6 +26,7 @@ import java.util.List;
 public class CaseUserAddressServiceImpl implements ICaseUserAddressService {
     private final CaseInvoiceAddressMapper addresses;
     private final ICaseAccessService access;
+    private final ICaseReviewAccessService reviewers;
     private final IUserService users;
 
     @Override
@@ -43,9 +45,24 @@ public class CaseUserAddressServiceImpl implements ICaseUserAddressService {
     @Transactional(rollbackFor = Exception.class)
     public CaseInvoiceAddressVO saveForCurrentUser(CaseInvoiceAddressRequest request, RequestContext context) {
         CaseRecord row = access.require(request.caseId(), context, false, null);
-        if (CaseRules.isReadOnlyCaseStatus(row.getCaseStatus()))
-            throw new IllegalArgumentException("案件结案后进入归档只读阶段，不能通过案件维护收件地址");
+        requireWritableCase(row);
         requireAddressEditAccess(row, context);
+        return saveAddress(request, context);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public CaseInvoiceAddressVO saveForInvoiceReview(CaseInvoiceAddressRequest request, RequestContext context) {
+        if (!reviewers.isFinanceManager(context)) {
+            throw new IllegalArgumentException("仅当前租户财务主管可通过发票审核维护收件地址");
+        }
+        CaseRecord row = access.require(request.caseId(), context, true, null);
+        requireWritableCase(row);
+        return saveAddress(request, context);
+    }
+
+    /** 两类已授权业务入口统一保存到登录用户在当前租户下的地址簿。 */
+    private CaseInvoiceAddressVO saveAddress(CaseInvoiceAddressRequest request, RequestContext context) {
         if (Boolean.TRUE.equals(request.defaultFlag())) clearDefaultAddresses(context);
 
         CaseInvoiceAddress address = findOwnedAddress(request.id(), context);
@@ -70,6 +87,12 @@ public class CaseUserAddressServiceImpl implements ICaseUserAddressService {
         EntityFillUtils.fillAuditFields(address, context, creating);
         if (creating) addresses.insert(address); else addresses.updateById(address);
         return toVO(address);
+    }
+
+    /** 案件只读后禁止从任何业务入口改动收件地址。 */
+    private void requireWritableCase(CaseRecord row) {
+        if (CaseRules.isReadOnlyCaseStatus(row.getCaseStatus()))
+            throw new IllegalArgumentException("案件结案后进入归档只读阶段，不能通过案件维护收件地址");
     }
 
     /** 只有有案件编辑权限的本案办理人或当前租户管理员可以改变地址簿。 */

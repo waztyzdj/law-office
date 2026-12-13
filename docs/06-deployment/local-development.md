@@ -27,6 +27,8 @@ backend/
 - Redis。
 - MinIO，如使用文件能力。
 - 执行 `sql/建表脚本.sql`。
+- 执行 `sql/sys_config_upgrade.sql` 初始化系统配置项和配置项菜单。
+- 使用案件发票功能时，按案件模块部署说明执行发票申请与财务升级脚本。
 
 ## 前端
 

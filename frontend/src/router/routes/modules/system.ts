@@ -56,6 +56,15 @@ const routes: RouteRecordRaw[] = [
         },
       },
       {
+        name: 'SystemConfig',
+        path: '/system/config',
+        component: () => import('#/views/system/config/index.vue'),
+        meta: {
+          icon: 'lucide:settings',
+          title: '配置项管理',
+        },
+      },
+      {
         name: 'SystemCategory',
         path: '/system/category',
         component: () => import('#/views/system/category/index.vue'),

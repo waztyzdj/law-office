@@ -153,7 +153,8 @@ const headerLifecycle = computed(() => lifecycle.value && ({
     ...lifecycle.value.actions.filter((action) => !['contract_apply', 'closure_apply'].includes(action.actionCode)),
   ].filter((action) => !readOnly.value || action.actionCode === 'case_export'
     || (action.actionCode === 'archive_submit' && ['closed_unarchived', 'close_finance_pending', 'archive_pending'].includes(row.value?.caseStatus || '')))
-    .filter((action) => isLeadLawyer.value || action.actionCode === 'case_export')
+    .filter((action) => (isLeadLawyer.value && action.actionCode !== 'receipt_record')
+      || action.actionCode === 'case_export')
     .map((action) => ({
     ...action,
     enabled: action.enabled && !loading.value
@@ -241,6 +242,10 @@ watch(intakeApproved, (approved) => {
     }
   }
 });
+watch(tab, async () => {
+  await nextTick();
+  requestAnimationFrame(syncVisibleSection);
+}, { flush: 'post' });
 
 async function load() {
   const sequence = ++token;
@@ -290,6 +295,8 @@ async function load() {
   if (initialTab === 'finance' && intakeApproved.value) tab.value = initialTab;
   initialTab = 'case';
   drawer.setState({ loading: false });
+  await nextTick();
+  requestAnimationFrame(syncVisibleSection);
   if (pendingRecord && row.value) {
     const target = pendingRecord;
     pendingRecord = undefined;
@@ -336,11 +343,18 @@ function open(caseId: string, options?: Omit<CaseTodoOpenPayload, 'caseId'>) {
   drawer.setState({ loading: true });
   void load();
 }
-function selectSection(section: WorkbenchTab, key: string) {
+async function selectSection(section: WorkbenchTab, key: string) {
+  const sequence = token;
   activeSections.value[section] = key;
+  await nextTick();
   requestAnimationFrame(() => {
-    const target = document.getElementById(key);
-    const container = target?.closest<HTMLElement>('.workbench-scroll');
+    if (sequence !== token || section !== tab.value) return;
+    const container = section === 'case'
+      ? caseScrollContainer.value
+      : section === 'finance'
+        ? financeScrollContainer.value
+        : closingScrollContainer.value;
+    const target = container?.querySelector<HTMLElement>(`[id="${key}"]`);
     if (!target || !container) return;
     // 只移动右侧内容，避免锚点定位连带滚动抽屉外层和固定导航。
     const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top
@@ -351,23 +365,30 @@ function selectSection(section: WorkbenchTab, key: string) {
 function navigationKeys(items: CaseSectionNavItem[]): string[] {
   return items.flatMap((item) => item.children?.length ? navigationKeys(item.children) : [item.key]);
 }
-function syncSectionNavigation(section: WorkbenchTab, container: HTMLElement | undefined, items: CaseSectionNavItem[]) {
-  if (!container) return;
+function syncSectionNavigation(sectionType: WorkbenchTab, container: HTMLElement | undefined, items: CaseSectionNavItem[]) {
+  if (!container || sectionType !== tab.value || container.clientHeight === 0) return;
   const containerTop = container.getBoundingClientRect().top;
+  const maxScrollTop = container.scrollHeight - container.clientHeight;
+  const isAtBottom = maxScrollTop > 0 && container.scrollTop >= maxScrollTop - 1;
   const sectionKeys = navigationKeys(items);
-  let currentKey = sectionKeys[0];
-  if (!currentKey) return;
+  let currentKey: string | undefined;
   for (const key of sectionKeys) {
-    const section = document.getElementById(key);
-    if (!section) continue;
-    if (section.getBoundingClientRect().top > containerTop + 36) break;
+    const target = container.querySelector<HTMLElement>(`[id="${key}"]`);
+    if (!target) continue;
+    // 底部短栏目无法滚至容器顶部，触底时仍应定位到最后一个实际栏目。
+    if (!isAtBottom && currentKey && target.getBoundingClientRect().top > containerTop + 36) break;
     currentKey = key;
   }
-  activeSections.value[section] = currentKey;
+  if (currentKey) activeSections.value[sectionType] = currentKey;
 }
 function syncCaseSection() { syncSectionNavigation('case', caseScrollContainer.value, caseNavItems.value); }
 function syncFinanceSection() { syncSectionNavigation('finance', financeScrollContainer.value, financeNavItems.value); }
 function syncClosingSection() { syncSectionNavigation('closing', closingScrollContainer.value, closingNavItems.value); }
+function syncVisibleSection() {
+  if (tab.value === 'case') syncCaseSection();
+  else if (tab.value === 'finance') syncFinanceSection();
+  else syncClosingSection();
+}
 function handleFinanceScope(canViewTotals: boolean, counts: CaseFinanceNavigationCounts) {
   financeStatisticsVisible.value = canViewTotals;
   financeNavigationCounts.value = counts;
@@ -538,7 +559,7 @@ defineExpose({ open });
 </script>
 
 <template>
-  <Drawer :footer="!!row && canAdjust">
+  <Drawer :footer="false">
     <template #title>案件详情工作台</template>
     <div v-if="failed" class="space-y-4">
       <Alert type="error" message="案件详情加载失败" show-icon>
@@ -553,6 +574,9 @@ defineExpose({ open });
         :busy="busy || confirmingSubmission"
         @action="handleAction"
       >
+        <template #after-invoice-apply>
+          <Button v-if="canAdjust" type="primary" ghost :disabled="busy" @click="adjust">调整参与人员</Button>
+        </template>
         <template #actions>
           <Button
           v-if="!readOnly && contracts?.canSubmit" type="primary"
@@ -677,11 +701,6 @@ defineExpose({ open });
       </Tabs>
     </template>
     <div v-else-if="loading" class="loading-state"><span>正在加载案件工作台…</span></div>
-    <template #prepend-footer>
-      <div v-if="row" class="case-actions">
-        <Button v-if="canAdjust" type="primary" ghost :disabled="busy" @click="adjust">调整参与人员</Button>
-      </div>
-    </template>
     <CaseIntakeDrawer ref="intakeDrawer" @saved="reloadAfterChange" />
     <CaseIntakeReviewModal
       v-if="row && lifecycle" ref="reviewModal" :case-id="row.id" :revision="lifecycle.revision"
@@ -753,7 +772,6 @@ defineExpose({ open });
   outline-offset: -2px;
 }
 .section-stack { display: grid; align-content: start; gap: 16px; }
-.case-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
 .loading-state { display: grid; min-height: 240px; place-items: center; color: hsl(var(--muted-foreground)); }
 @media (max-width: 720px) {
   .workbench-layout { grid-template-columns: 112px minmax(0, 1fr); gap: 10px; }

@@ -19,6 +19,8 @@ import com.lawoffice.casefile.vo.CaseInvoiceVO;
 import com.lawoffice.casefile.service.ICaseAccessService;
 import com.lawoffice.casefile.service.ICaseApplicationNotificationService;
 import com.lawoffice.casefile.service.ICaseReviewAccessService;
+import com.lawoffice.casefile.service.ICaseInvoiceReceiptService;
+import com.lawoffice.system.service.ISysConfigService;
 import com.lawoffice.casefile.service.ICaseNumberService;
 import com.lawoffice.casefile.service.ICaseUserAddressService;
 import com.lawoffice.casefile.service.impl.CaseInvoiceServiceImpl;
@@ -41,6 +43,7 @@ import org.springframework.jdbc.core.RowMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,9 +63,11 @@ class CaseInvoiceServiceTest {
     private final ICaseApplicationNotificationService notifications = mock(ICaseApplicationNotificationService.class);
     private final ISysFilesService files = mock(ISysFilesService.class);
     private final ICaseNumberService numbers = mock(ICaseNumberService.class);
+    private final ICaseInvoiceReceiptService receipts = mock(ICaseInvoiceReceiptService.class);
+    private final ISysConfigService configs = mock(ISysConfigService.class);
     private final CaseInvoiceServiceImpl service = new CaseInvoiceServiceImpl(
             access, reviewers, users, addressBook, invoices, contracts, allocationMapper, records, actions, jdbc,
-            notifications, files, numbers);
+            notifications, files, numbers, receipts, configs);
     private final RequestContext context = RequestContext.builder()
             .tenantId("tenant-a").userId("lawyer-a").username("lawyer-a").build();
 
@@ -78,6 +83,7 @@ class CaseInvoiceServiceTest {
 
     @BeforeEach
     void prepareInvoiceReview() {
+        when(configs.getRetentionRatio(context.getTenantId())).thenReturn(new BigDecimal("0.15"));
         when(allocationMapper.selectList(any())).thenReturn(List.of(agreedAllocation()));
         when(numbers.allocateFileNumber(any(), anyString())).thenReturn("FJN26012001");
         var uploaded = new FileUploadVO();
@@ -106,6 +112,7 @@ class CaseInvoiceServiceTest {
         allocation.setInvoiceId("invoice-a");
         allocation.setSubjectId("lawyer-a");
         allocation.setConsentStatus("agreed");
+        allocation.setPayableTotal(new BigDecimal("66.67"));
         return allocation;
     }
 
@@ -125,7 +132,7 @@ class CaseInvoiceServiceTest {
                 "联系地址", "13800000000", new BigDecimal("120.00"), "律师费", 1,
                 null, null, false, null, null, null, null, "courier", null,
                 "收件人", "13800000000", "省", "市", null, "详情地址", null,
-                null, null, "ratio", List.of());
+                null, null, "ratio", List.of(), null);
 
         var error = assertThrows(IllegalArgumentException.class, () -> service.apply(request, context));
 
@@ -156,6 +163,101 @@ class CaseInvoiceServiceTest {
     }
 
     @Test
+    void shouldKeepApplicationOptionsUnavailableToFinanceOnlyUsers() {
+        when(access.require("case-a", context, false, null)).thenReturn(caseRecord());
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(users.getUserPermissionsInCurrentTenant(context.getUserId())).thenReturn(List.of());
+
+        assertThrows(IllegalArgumentException.class, () -> service.options("case-a", context));
+
+        verifyNoInteractions(addressBook, contracts, receipts, jdbc);
+    }
+
+    @Test
+    void shouldReturnOnlyMinimalInvoiceReviewOptionsToFinance() {
+        when(invoices.selectOne(any())).thenReturn(invoice());
+        when(access.require("case-a", context, false, null)).thenReturn(caseRecord());
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(contracts.selectList(any())).thenReturn(List.of());
+        when(receipts.availableForInvoice("case-a", "invoice-a", context)).thenReturn(List.of(
+                new com.lawoffice.casefile.vo.CaseInvoiceOptionsVO.Receipt(
+                        "receipt-a", new BigDecimal("50.00"), "付款人", LocalDateTime.now())));
+        when(addressBook.listForCurrentUser(context)).thenReturn(List.of(new com.lawoffice.casefile.vo.CaseInvoiceAddressVO()));
+
+        var result = service.reviewOptions("invoice-a", context);
+
+        assertEquals(1, result.getUnlinkedReceipts().size());
+        assertEquals(1, result.getAddresses().size());
+        verify(access).require("case-a", context, false, null);
+        verify(receipts).availableForInvoice("case-a", "invoice-a", context);
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void shouldUseFinanceReviewerAddressEntryWhenSavingAddressForInvoiceReview() {
+        var request = new com.lawoffice.casefile.req.CaseInvoiceAddressRequest(null, "case-a", "财务收件人",
+                "13800000000", "省", "市", "区", "详细地址", null, false);
+        var address = new com.lawoffice.casefile.vo.CaseInvoiceAddressVO();
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(addressBook.saveForInvoiceReview(request, context)).thenReturn(address);
+
+        assertSame(address, service.saveAddress(request, context));
+
+        verify(addressBook).saveForInvoiceReview(request, context);
+        verify(addressBook, never()).saveForCurrentUser(any(), any());
+        verifyNoInteractions(access);
+    }
+
+    @Test
+    void shouldAllowSingleLeadAllocationWithoutPaymentOrPickupDetails() {
+        var row = caseRecord();
+        when(access.require("case-a", context, true, 4L)).thenReturn(row);
+        var permission = new Permission();
+        permission.setPerms(CaseRules.EDIT);
+        when(users.getUserPermissionsInCurrentTenant(context.getUserId())).thenReturn(List.of(permission));
+        doAnswer(call -> {
+            var rs = mock(java.sql.ResultSet.class);
+            when(rs.next()).thenReturn(true);
+            when(rs.getString("party_name")).thenReturn("委托人");
+            when(rs.getString("party_type")).thenReturn("person");
+            return ((org.springframework.jdbc.core.ResultSetExtractor<?>) call.getArgument(1)).extractData(rs);
+        }).when(jdbc).query(anyString(), any(org.springframework.jdbc.core.ResultSetExtractor.class), any(), any(), any());
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            RowMapper<Object> mapper = call.getArgument(1);
+            var rs = mock(java.sql.ResultSet.class);
+            when(rs.getString("user_id")).thenReturn("lawyer-a");
+            when(rs.getString("relation_type")).thenReturn(CaseRules.LEAD);
+            when(rs.getString("member_name")).thenReturn("主办律师");
+            return List.of(mapper.mapRow(rs, 0));
+        }).when(jdbc).query(anyString(), any(RowMapper.class), any(), any());
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), any(), any())).thenReturn(1);
+        when(contracts.selectCount(any())).thenReturn(0L);
+        when(records.update(isNull(), any())).thenReturn(1);
+        when(receipts.select(any(CaseInvoice.class), eq(List.of("receipt-a")), eq(context)))
+                .thenReturn(new BigDecimal("250.00"));
+
+        var request = new CaseInvoiceRequest.Apply("case-a", 4L, "party-a", "11010519491231002X", false,
+                "联系地址", "13800000000", new BigDecimal("10.00"), "律师费", 1,
+                null, null, true, null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, "ratio", List.of(new CaseInvoiceRequest.Allocation(
+                "lawyer-a", new BigDecimal("100.0000"), null)), List.of("receipt-a"));
+
+        var result = service.apply(request, context);
+
+        assertEquals(CaseApplicationRules.PENDING, result.getInvoiceStatus());
+        ArgumentCaptor<CaseInvoiceAllocation> allocation = ArgumentCaptor.forClass(CaseInvoiceAllocation.class);
+        verify(allocationMapper).insert(allocation.capture());
+        assertEquals("agreed", allocation.getValue().getConsentStatus());
+        assertNotNull(allocation.getValue().getConsentAt());
+        assertEquals(new BigDecimal("250.00"), allocation.getValue().getAllocationAmount());
+        assertEquals(new BigDecimal("250.00"), result.getInvoiceAmount());
+        verify(notifications, never()).sendAllocationConsent(eq(row), anyString(), any(), eq(context));
+        verify(notifications).send(eq(row), eq(CaseApplicationRules.INVOICE_BIZ_TYPE), anyString(), anyString(), eq(context));
+        verify(receipts).select(any(CaseInvoice.class), eq(List.of("receipt-a")), eq(context));
+    }
+
+    @Test
     void shouldRejectAPreliminaryOrUnapprovedContractEvenWhenTheClientPostsItsIdDirectly() throws Exception {
         var row=caseRecord();
         when(access.require("case-a",context,true,4L)).thenReturn(row);
@@ -172,7 +274,7 @@ class CaseInvoiceServiceTest {
         var request=new CaseInvoiceRequest.Apply("case-a",4L,"party-a","ID-001",false,
                 "联系地址","13800000000",new BigDecimal("120.00"),"律师费",1,
                 null,null,false,null,null,null,"preliminary-a","pickup","分所",null,null,null,null,null,null,null,null,null,
-                "ratio",List.of());
+                "ratio",List.of(),null);
 
         var rejected=assertThrows(IllegalArgumentException.class,() -> service.apply(request,context));
 
@@ -292,6 +394,53 @@ class CaseInvoiceServiceTest {
     }
 
     @Test
+    void shouldSaveOptionalFinanceSupplementWhenRejecting() {
+        var invoice = invoice();
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(reviewers.operatorName(context)).thenReturn("财务主管");
+        when(invoices.update(isNull(),any())).thenReturn(1);
+        when(records.update(isNull(),any())).thenReturn(1);
+
+        var result = review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","退回修改",
+                null,null,null,true,"付款人甲",null,"finance@example.com",null,null,null,
+                null,null,null,null,null,null,null,null));
+
+        assertTrue(result.getPaid());
+        assertEquals("付款人甲",result.getPayer());
+        assertEquals("finance@example.com",result.getEmail());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<CaseInvoice>> update = ArgumentCaptor.forClass(Wrapper.class);
+        verify(invoices).update(isNull(),update.capture());
+        assertTrue(update.getValue().getSqlSet().contains("payer"));
+        assertTrue(update.getValue().getSqlSet().contains("email"));
+    }
+
+    @Test
+    void shouldClearPaymentDetailsAndSelectedReceiptsWhenFinanceMarksInvoiceUnpaid() {
+        var invoice = invoice();
+        invoice.setPaid(true);
+        invoice.setPayer("旧付款人");
+        invoice.setPaidAt(java.time.LocalDate.now());
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
+        when(reviewers.isFinanceManager(context)).thenReturn(true);
+        when(reviewers.operatorName(context)).thenReturn("财务主管");
+        when(invoices.update(isNull(),any())).thenReturn(1);
+        when(records.update(isNull(),any())).thenReturn(1);
+
+        var result = review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","退回修改",
+                null,null,null,false,"旧付款人",java.time.LocalDate.now(),null,null,null,null,
+                null,null,null,null,null,null,null,null));
+
+        assertFalse(result.getPaid());
+        assertNull(result.getPayer());
+        assertNull(result.getPaidAt());
+        verify(receipts).select(same(invoice), eq(List.of()), eq(context));
+    }
+
+    @Test
     void shouldRejectDuplicateInvoiceNumberBeforeApproval() {
         when(invoices.selectOne(any())).thenReturn(invoice());
         when(access.require("case-a",context,true,null)).thenReturn(caseRecord());
@@ -341,6 +490,11 @@ class CaseInvoiceServiceTest {
         assertEquals(issuedAt,result.getIssuedAt());
         assertEquals(1L,result.getRevision());
         assertEquals("同意",result.getReviewComment());
+        assertEquals(new BigDecimal("0.15"),result.getRetentionRatio());
+        var updatedAllocation = ArgumentCaptor.forClass(CaseInvoiceAllocation.class);
+        verify(allocationMapper).updateById(updatedAllocation.capture());
+        assertEquals(new BigDecimal("10.00"),updatedAllocation.getValue().getReservePayable());
+        verify(receipts).bindApproved(invoice, context);
         assertFalse(result.getCanReview());
         assertThrows(IllegalArgumentException.class,() -> review(new CaseInvoiceRequest.Review("invoice-a",0L,"reject","重复审核"),context));
         verify(invoices,times(1)).update(isNull(),any());
@@ -562,7 +716,7 @@ class CaseInvoiceServiceTest {
     }
 
     @Test
-    void shouldSaveAmountAllocationsAndNotifyEachAssignee() throws Exception {
+    void shouldSaveAmountAllocationsAndNotifyOnlyOtherAssignees() throws Exception {
         var row = caseRecord();
         when(access.require("case-a",context,true,4L)).thenReturn(row);
         var permission = new Permission();
@@ -594,10 +748,10 @@ class CaseInvoiceServiceTest {
 
         var request = new CaseInvoiceRequest.Apply("case-a",4L,"party-a","ID-001",false,
                 "联系地址","13800000000",new BigDecimal("100.00"),"律师费",1,
-                null,null,false,null,null,null,null,"pickup","分所",null,null,null,null,null,null,null,null,null,
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
                 "amount",List.of(
                 new CaseInvoiceRequest.Allocation("lawyer-a",null,new BigDecimal("33.33")),
-                new CaseInvoiceRequest.Allocation("assistant-b",null,new BigDecimal("66.67"))));
+                new CaseInvoiceRequest.Allocation("assistant-b",null,new BigDecimal("66.67"))),null);
 
         service.apply(request,context);
 
@@ -607,15 +761,315 @@ class CaseInvoiceServiceTest {
         assertEquals(new BigDecimal("66.67"),saved.getAllValues().get(1).getAllocationAmount());
         assertEquals(new BigDecimal("33.3300"),saved.getAllValues().get(0).getAllocationRatio());
         assertEquals(new BigDecimal("66.6700"),saved.getAllValues().get(1).getAllocationRatio());
-        assertTrue(saved.getAllValues().stream().allMatch(item -> "pending".equals(item.getConsentStatus())));
-        assertEquals(new BigDecimal("3.33"),saved.getAllValues().get(0).getReservePayable());
-        assertEquals(new BigDecimal("6.67"),saved.getAllValues().get(1).getReservePayable());
+        assertEquals("agreed",saved.getAllValues().get(0).getConsentStatus());
+        assertEquals("pending",saved.getAllValues().get(1).getConsentStatus());
+        assertEquals(new BigDecimal("0.00"),saved.getAllValues().get(0).getReservePayable());
+        assertEquals(new BigDecimal("0.00"),saved.getAllValues().get(1).getReservePayable());
         verify(notifications,never()).send(any(CaseRecord.class), eq("case_invoice_application"),
                 anyString(), anyString(), eq(context));
         ArgumentCaptor<CaseInvoiceAllocation> notified = ArgumentCaptor.forClass(CaseInvoiceAllocation.class);
-        verify(notifications,times(2)).sendAllocationConsent(eq(row),anyString(),notified.capture(),eq(context));
-        assertEquals(List.of("lawyer-a", "assistant-b"),notified.getAllValues().stream()
+        verify(notifications).sendAllocationConsent(eq(row),anyString(),notified.capture(),eq(context));
+        assertEquals(List.of("assistant-b"),notified.getAllValues().stream()
                 .map(CaseInvoiceAllocation::getSubjectId).toList());
+    }
+
+    @Test
+    void shouldReturnTheWholeInvoiceToItsLeadWhenAnyAssigneeRejects() {
+        var row = caseRecord();
+        var invoice = invoice();
+        var own = allocation("allocation-own", "lawyer-a", CaseRules.CO, "pending", "30.00");
+        var other = allocation("allocation-other", "assistant-b", CaseRules.ASSIST, "pending", "20.00");
+        var lead = allocation("allocation-lead", "lead-lawyer", CaseRules.LEAD, "agreed", "50.00");
+        when(allocationMapper.selectOne(any())).thenReturn(own);
+        when(allocationMapper.selectList(any())).thenReturn(List.of(own, other, lead));
+        when(allocationMapper.updateById(own)).thenReturn(1);
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(invoices.selectList(any())).thenReturn(List.of(invoice));
+        when(invoices.update(isNull(), any())).thenReturn(1);
+        when(access.require("case-a", context, true, null)).thenReturn(row);
+        when(records.update(isNull(), any())).thenReturn(1);
+        when(jdbc.queryForList(anyString(), eq(String.class), any(), any())).thenReturn(List.of("lead-lawyer"));
+
+        var result = service.confirmAllocation(
+                new CaseInvoiceRequest.ConfirmAllocation(own.getId(), "rejected", "  请调整比例  "), context);
+
+        assertEquals("rejected", result.getInvoiceStatus());
+        assertEquals(1L, result.getRevision());
+        assertEquals("rejected", own.getConsentStatus());
+        assertEquals("请调整比例", own.getConsentComment());
+        assertNotNull(own.getConsentAt());
+        assertFalse(result.getCanConfirmAllocation());
+        assertFalse(result.getCanReview());
+        assertTrue(result.getAllocations().stream().noneMatch(item -> Boolean.TRUE.equals(item.getCanConfirm())));
+        verify(notifications, atLeastOnce()).completeAllocationConsent(own, context);
+        verify(notifications).completeAllocationConsent(other, context);
+        verify(notifications).completeAllocationConsent(lead, context);
+        verify(notifications).complete(CaseApplicationRules.INVOICE_BIZ_TYPE, invoice.getId(), context);
+        verify(notifications).sendAllocationAdjustment(row, invoice.getId(), "lead-lawyer", context);
+        verify(notifications, never()).send(any(), anyString(), anyString(), anyString(), any());
+        var action = ArgumentCaptor.forClass(CaseBusinessAction.class);
+        verify(actions).insert(action.capture());
+        assertEquals("invoice_allocation_rejected", action.getValue().getActionCode());
+        assertEquals(own.getId(), action.getValue().getRelatedId());
+    }
+
+    @Test
+    void shouldRejectFurtherConsentAfterAnInvoiceAllocationWasReturned() {
+        var invoice = invoice();
+        invoice.setInvoiceStatus("rejected");
+        var own = allocation("allocation-own", "lawyer-a", CaseRules.CO, "pending", "30.00");
+        when(allocationMapper.selectOne(any())).thenReturn(own);
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(access.require("case-a", context, true, null)).thenReturn(caseRecord());
+
+        assertThrows(IllegalArgumentException.class, () -> service.confirmAllocation(
+                new CaseInvoiceRequest.ConfirmAllocation(own.getId(), "agreed", null), context));
+
+        verify(allocationMapper, never()).updateById(any());
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "1,true,contract_effective,true",
+            "0,true,contract_effective,false",
+            "1,false,contract_effective,false",
+            "1,true,closed,false"
+    })
+    void shouldExposeAllocationResubmissionOnlyToAnEditableLeadInAnAllowedCaseStatus(
+            int leadCount, boolean canEdit, String caseStatus, boolean expected) {
+        var row = caseRecord();
+        row.setCaseStatus(caseStatus);
+        var invoice = returnedInvoice();
+        when(access.require("case-a", context, false, null)).thenReturn(row);
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(invoices.selectList(any())).thenReturn(List.of(invoice));
+        when(allocationMapper.selectList(any())).thenReturn(List.of(
+                allocation("previous-lead", "lawyer-a", CaseRules.LEAD, "agreed", "50.00"),
+                allocation("previous-assistant", "assistant-b", CaseRules.ASSIST, "rejected", "50.00")));
+        var permission = new Permission();
+        permission.setPerms(CaseRules.EDIT);
+        when(users.getUserPermissionsInCurrentTenant(context.getUserId()))
+                .thenReturn(canEdit ? List.of(permission) : List.of());
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(leadCount);
+
+        assertEquals(expected, service.detail("invoice-a", context).getCanResubmitAllocation());
+    }
+
+    @Test
+    void shouldStartANewAllocationRoundAndRequireEveryOtherAssigneeToConfirmAgain() throws Exception {
+        var invoice = returnedInvoice();
+        var previous = prepareAllocationResubmission(invoice);
+        var active = new ArrayList<>(previous);
+        when(allocationMapper.selectList(any())).thenAnswer(call -> new ArrayList<>(active));
+        doAnswer(call -> {
+            active.clear();
+            return 2;
+        }).when(allocationMapper).update(isNull(), any());
+        doAnswer(call -> {
+            active.add(call.getArgument(0));
+            return 1;
+        }).when(allocationMapper).insert(any(CaseInvoiceAllocation.class));
+
+        var result = service.resubmitAllocation(resubmitRequest(1L), context);
+
+        assertEquals("pending", result.getInvoiceStatus());
+        assertEquals(2L, result.getRevision());
+        assertFalse(result.getCanResubmitAllocation());
+        assertEquals(2, result.getAllocations().size());
+        var saved = ArgumentCaptor.forClass(CaseInvoiceAllocation.class);
+        verify(allocationMapper, times(2)).insert(saved.capture());
+        var lead = saved.getAllValues().get(0);
+        var assistant = saved.getAllValues().get(1);
+        assertEquals("lawyer-a", lead.getSubjectId());
+        assertEquals("agreed", lead.getConsentStatus());
+        assertEquals(new BigDecimal("60.00"), lead.getAllocationAmount());
+        assertEquals("assistant-b", assistant.getSubjectId());
+        assertEquals("pending", assistant.getConsentStatus());
+        assertNull(assistant.getConsentAt());
+        assertNull(assistant.getConsentComment());
+        assertEquals(new BigDecimal("40.00"), assistant.getAllocationAmount());
+        assertTrue(saved.getAllValues().stream().noneMatch(item -> previous.stream()
+                .anyMatch(old -> old.getId().equals(item.getId()))));
+        assertTrue(saved.getAllValues().stream().allMatch(item -> "tenant-a".equals(item.getTenantId())
+                && "case-a".equals(item.getCaseId()) && "invoice-a".equals(item.getInvoiceId())));
+        verify(notifications).sendAllocationConsent(any(CaseRecord.class), eq("invoice-a"), eq(assistant), eq(context));
+        verify(notifications, never()).sendAllocationConsent(any(), anyString(), eq(lead), any());
+        verify(notifications, never()).send(any(), anyString(), anyString(), anyString(), any());
+        verify(notifications).complete(CaseApplicationRules.INVOICE_BIZ_TYPE, "invoice-a", context);
+        verify(receipts).select(invoice, List.of(), context);
+        var action = ArgumentCaptor.forClass(CaseBusinessAction.class);
+        verify(actions).insert(action.capture());
+        assertEquals(CaseApplicationRules.INVOICE_ALLOCATION_RESUBMIT, action.getValue().getActionCode());
+    }
+
+    @Test
+    void shouldSendTheResubmissionDirectlyToFinanceWhenOnlyTheLeadIsAllocated() throws Exception {
+        var invoice = returnedInvoice();
+        prepareAllocationResubmission(invoice);
+
+        service.resubmitAllocation(new CaseInvoiceRequest.ResubmitAllocation("invoice-a", 1L, "ratio", List.of(
+                new CaseInvoiceRequest.Allocation("lawyer-a", new BigDecimal("100"), null))), context);
+
+        var saved = ArgumentCaptor.forClass(CaseInvoiceAllocation.class);
+        verify(allocationMapper).insert(saved.capture());
+        assertEquals("agreed", saved.getValue().getConsentStatus());
+        assertEquals(new BigDecimal("100.00"), saved.getValue().getAllocationAmount());
+        verify(notifications, never()).sendAllocationConsent(any(), anyString(), any(), any());
+        verify(notifications).send(any(CaseRecord.class), eq(CaseApplicationRules.INVOICE_BIZ_TYPE),
+                eq("invoice-a"), eq("发票申请审核"), eq(context));
+    }
+
+    @Test
+    void shouldRejectAnOutdatedAllocationResubmissionBeforeChangingTheRound() throws Exception {
+        prepareAllocationResubmission(returnedInvoice());
+
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(resubmitRequest(0L), context));
+
+        verify(allocationMapper, never()).update(isNull(), any());
+        verify(allocationMapper, never()).insert(any(CaseInvoiceAllocation.class));
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records, receipts);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"pending,rejected", "rejected,agreed"})
+    void shouldOnlyResubmitInvoicesReturnedByAnAllocationAssignee(String invoiceStatus, String consentStatus) throws Exception {
+        var invoice = returnedInvoice();
+        invoice.setInvoiceStatus(invoiceStatus);
+        var previous = prepareAllocationResubmission(invoice);
+        previous.get(1).setConsentStatus(consentStatus);
+
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(resubmitRequest(1L), context));
+
+        verify(allocationMapper, never()).update(isNull(), any());
+        verify(allocationMapper, never()).insert(any(CaseInvoiceAllocation.class));
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records, receipts);
+    }
+
+    @Test
+    void shouldRequireTheLeadLawyerAndCaseEditPermissionToResubmitAllocations() throws Exception {
+        prepareAllocationResubmission(returnedInvoice());
+        doThrow(new IllegalArgumentException("仅本案主办律师可操作")).when(access)
+                .requireHandler(any(CaseRecord.class), eq(context));
+
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(resubmitRequest(1L), context));
+        doNothing().when(access).requireHandler(any(CaseRecord.class), eq(context));
+        when(users.getUserPermissionsInCurrentTenant(context.getUserId())).thenReturn(List.of());
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(resubmitRequest(1L), context));
+
+        verify(allocationMapper, never()).update(isNull(), any());
+        verify(allocationMapper, never()).insert(any(CaseInvoiceAllocation.class));
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records, receipts);
+    }
+
+    @Test
+    void shouldValidateAllocationTotalsBeforeReplacingThePreviousRound() throws Exception {
+        prepareAllocationResubmission(returnedInvoice());
+        var request = new CaseInvoiceRequest.ResubmitAllocation("invoice-a", 1L, "ratio", List.of(
+                new CaseInvoiceRequest.Allocation("lawyer-a", new BigDecimal("50"), null),
+                new CaseInvoiceRequest.Allocation("assistant-b", new BigDecimal("40"), null)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(request, context));
+
+        verify(allocationMapper, never()).update(isNull(), any());
+        verify(allocationMapper, never()).insert(any(CaseInvoiceAllocation.class));
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records, receipts);
+    }
+
+    @Test
+    void shouldRecheckTheOriginalReceiptsBeforeReplacingThePreviousRound() throws Exception {
+        var invoice = returnedInvoice();
+        prepareAllocationResubmission(invoice);
+        when(receipts.selected(invoice)).thenReturn(List.of("receipt-a"));
+        when(receipts.select(invoice, List.of("receipt-a"), context))
+                .thenThrow(new IllegalArgumentException("所选收费已关联发票"));
+
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(resubmitRequest(1L), context));
+
+        verify(allocationMapper, never()).update(isNull(), any());
+        verify(allocationMapper, never()).insert(any(CaseInvoiceAllocation.class));
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records);
+    }
+
+    @Test
+    void shouldRejectResubmissionWhenTheSelectedReceiptTotalHasChanged() throws Exception {
+        var invoice = returnedInvoice();
+        prepareAllocationResubmission(invoice);
+        when(receipts.selected(invoice)).thenReturn(List.of("receipt-a"));
+        when(receipts.select(invoice, List.of("receipt-a"), context)).thenReturn(new BigDecimal("99.00"));
+
+        assertThrows(IllegalArgumentException.class, () -> service.resubmitAllocation(resubmitRequest(1L), context));
+
+        verify(allocationMapper, never()).update(isNull(), any());
+        verify(allocationMapper, never()).insert(any(CaseInvoiceAllocation.class));
+        verify(invoices, never()).update(isNull(), any());
+        verifyNoInteractions(notifications, actions, records);
+    }
+
+    private List<CaseInvoiceAllocation> prepareAllocationResubmission(CaseInvoice invoice) throws Exception {
+        when(invoices.selectOne(any())).thenReturn(invoice);
+        when(invoices.selectList(any())).thenReturn(List.of(invoice));
+        when(invoices.update(isNull(), any())).thenReturn(1);
+        when(access.require("case-a", context, true, null)).thenReturn(caseRecord());
+        var permission = new Permission();
+        permission.setPerms(CaseRules.EDIT);
+        when(users.getUserPermissionsInCurrentTenant(context.getUserId())).thenReturn(List.of(permission));
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            RowMapper<Object> mapper = call.getArgument(1);
+            var rs = mock(java.sql.ResultSet.class);
+            when(rs.getString("user_id")).thenReturn("lawyer-a");
+            when(rs.getString("relation_type")).thenReturn(CaseRules.LEAD);
+            when(rs.getString("member_name")).thenReturn("主办律师");
+            Object lead = mapper.mapRow(rs, 0);
+            when(rs.getString("user_id")).thenReturn("assistant-b");
+            when(rs.getString("relation_type")).thenReturn(CaseRules.ASSIST);
+            when(rs.getString("member_name")).thenReturn("律师助理");
+            return List.of(lead, mapper.mapRow(rs, 1));
+        }).when(jdbc).query(anyString(), any(RowMapper.class), any(), any());
+        var previous = List.of(
+                allocation("previous-lead", "lawyer-a", CaseRules.LEAD, "agreed", "50.00"),
+                allocation("previous-assistant", "assistant-b", CaseRules.ASSIST, "rejected", "50.00"));
+        when(allocationMapper.selectList(any())).thenReturn(previous);
+        when(records.update(isNull(), any())).thenReturn(1);
+        when(receipts.selected(invoice)).thenReturn(List.of());
+        return previous;
+    }
+
+    private static CaseInvoiceRequest.ResubmitAllocation resubmitRequest(long revision) {
+        return new CaseInvoiceRequest.ResubmitAllocation("invoice-a", revision, "ratio", List.of(
+                new CaseInvoiceRequest.Allocation("lawyer-a", new BigDecimal("60"), null),
+                new CaseInvoiceRequest.Allocation("assistant-b", new BigDecimal("40"), null)));
+    }
+
+    private static CaseInvoice returnedInvoice() {
+        var invoice = invoice();
+        invoice.setInvoiceStatus("rejected");
+        invoice.setInvoiceAmount(new BigDecimal("100.00"));
+        invoice.setRevision(1L);
+        return invoice;
+    }
+
+    private static CaseInvoiceAllocation allocation(String id, String userId, String subjectType,
+            String consentStatus, String amount) {
+        var allocation = new CaseInvoiceAllocation();
+        allocation.setId(id);
+        allocation.setTenantId("tenant-a");
+        allocation.setCaseId("case-a");
+        allocation.setInvoiceId("invoice-a");
+        allocation.setSubjectId(userId);
+        allocation.setSubjectType(subjectType);
+        allocation.setConsentStatus(consentStatus);
+        allocation.setAllocationAmount(new BigDecimal(amount));
+        allocation.setPayableTotal(new BigDecimal(amount));
+        return allocation;
     }
 
     private static CaseInvoice invoice() {

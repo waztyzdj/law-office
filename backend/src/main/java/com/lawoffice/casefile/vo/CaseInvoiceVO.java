@@ -50,10 +50,16 @@ public class CaseInvoiceVO extends BaseVO {
     private Boolean canReview;
     private Boolean canEditIssueInfo;
     private Boolean canConfirmAllocation;
+    private Boolean canResubmitAllocation;
+    private Boolean canRegisterPayment;
+    private List<String> receiptIds;
+    private BigDecimal retentionRatio;
     private BigDecimal invoiceAmount;
     private String allocationMode;
     private BigDecimal receivableAmount;
     private BigDecimal receivedAmount;
+    /** 完整财务详情中已被收费占用的票额，含待审收费，按退款前原额计算。 */
+    private BigDecimal allocatedReceiptAmount;
     private LocalDateTime appliedAt;
     private LocalDateTime issuedAt;
     private LocalDateTime voidedAt;

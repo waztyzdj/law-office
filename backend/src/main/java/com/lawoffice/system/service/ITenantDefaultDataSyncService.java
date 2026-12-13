@@ -24,6 +24,13 @@ public interface ITenantDefaultDataSyncService {
     void syncDefaultDictToAllTenants(String dictId, String operator);
 
     /**
+     * 默认租户保存配置项后，向启用业务租户补齐同编码配置，保留已有自定义值。
+     * @param configId 默认租户配置项ID
+     * @param operator 操作人账号
+     */
+    void syncDefaultConfigToAllTenants(String configId, String operator);
+
+    /**
      * 默认租户新增或保存字典项后，将该字典项补齐到所有启用业务租户。
      *
      * @param dictItemId 默认租户字典项 ID

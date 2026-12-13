@@ -22,6 +22,7 @@ const actionTitles: Record<string, string> = {
   contract_withdraw: '撤销合同', letter_apply: '申请函件', closure_apply: '申请结案',
   invoice_approve: '发票申请审核通过', invoice_reject: '发票申请审核不通过',
   invoice_allocation_agreed: '分配比例确认', invoice_allocation_rejected: '分配比例确认',
+  invoice_allocation_resubmit: '调整发票分配并提交',
   closure_submit: '结案提交', closure_approve: '结案审核通过', closure_reject: '结案审核不通过',
   closure_withdraw: '撤销结案', invoice_apply: '申请发票',
   receipt_record: '财务操作', archive_submit: '提交归档', archive_approve: '归档审核通过',

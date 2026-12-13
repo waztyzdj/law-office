@@ -7,6 +7,7 @@ import com.lawoffice.casefile.req.CaseRequest;
 import com.lawoffice.casefile.service.ICaseInvoiceService;
 import com.lawoffice.casefile.vo.CaseInvoiceOptionsVO;
 import com.lawoffice.casefile.vo.CaseInvoiceVO;
+import com.lawoffice.casefile.vo.CaseInvoiceReviewOptionsVO;
 import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
 import com.lawoffice.framework.result.BaseResult;
 import com.lawoffice.framework.dto.RequestContext;
@@ -67,10 +68,17 @@ public class CaseInvoiceController {
     }
 
     @PostMapping("/options")
-    @RequiresPermission(CaseRules.EDIT)
+    @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
     @Operation(summary="查询案件发票申请可选委托人和合同")
     public BaseResult<CaseInvoiceOptionsVO> options(@Valid @RequestBody CaseRequest.Id input,HttpServletRequest request) {
         return BaseResult.success(invoices.options(input.id(),RequestContextUtils.buildContext(request)));
+    }
+
+    @PostMapping("/review/options")
+    @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
+    @Operation(summary="查询财务审核发票时可选合同和未关联收费")
+    public BaseResult<CaseInvoiceReviewOptionsVO> reviewOptions(@Valid @RequestBody CaseRequest.Id input,HttpServletRequest request) {
+        return BaseResult.success(invoices.reviewOptions(input.id(),RequestContextUtils.buildContext(request)));
     }
 
     @PostMapping("/apply")
@@ -145,8 +153,15 @@ public class CaseInvoiceController {
         return BaseResult.success(invoices.confirmAllocation(input,RequestContextUtils.buildContext(request)));
     }
 
-    @PostMapping("/address/save")
+    @PostMapping("/allocation/resubmit")
     @RequiresPermission(CaseRules.EDIT)
+    @Operation(summary="主办律师调整异议退回的发票分配并重新提交")
+    public BaseResult<CaseInvoiceVO> resubmitAllocation(@Valid @RequestBody CaseInvoiceRequest.ResubmitAllocation input,HttpServletRequest request) {
+        return BaseResult.success(invoices.resubmitAllocation(input,RequestContextUtils.buildContext(request)));
+    }
+
+    @PostMapping("/address/save")
+    @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
     @Operation(summary="保存当前用户快递地址")
     public BaseResult<CaseInvoiceAddressVO> saveAddress(@Valid @RequestBody CaseInvoiceAddressRequest input,HttpServletRequest request) {
         return BaseResult.success(invoices.saveAddress(input,RequestContextUtils.buildContext(request)));

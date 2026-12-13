@@ -309,6 +309,7 @@ CREATE TABLE IF NOT EXISTS case_invoice
     paid tinyint DEFAULT NULL COMMENT '是否已缴款：1-是，0-否',
     payer varchar(100) DEFAULT NULL COMMENT '付款人',
     paid_at date DEFAULT NULL COMMENT '付款日期',
+    receipt_ids text DEFAULT NULL COMMENT '申请选择的收费ID JSON数组，审核通过后关联收费流水',
     email varchar(100) DEFAULT NULL COMMENT '邮箱',
     contract_id varchar(64) DEFAULT NULL COMMENT '本案已审核正式合同ID',
     pickup_location varchar(200) DEFAULT NULL COMMENT '自取地点',
@@ -320,8 +321,9 @@ CREATE TABLE IF NOT EXISTS case_invoice
     detail_address varchar(255) DEFAULT NULL COMMENT '详细地址',
     postal_code varchar(20) DEFAULT NULL COMMENT '邮政编码',
     finance_remark varchar(1000) DEFAULT NULL COMMENT '申请人给财务的附言',
-    invoice_status varchar(24) NOT NULL COMMENT '状态：draft-草稿，pending-待财务审核，approved-历史审核通过待补录开票信息，rejected-审核退回，issued-已审核并登记开票信息，voided-已作废',
+    invoice_status varchar(24) NOT NULL COMMENT '状态：draft-草稿，pending-待分配确认或财务审核，approved-历史审核通过待补录开票信息，rejected-分配异议或审核退回，issued-已审核并登记开票信息，voided-已作废',
     allocation_mode varchar(16) DEFAULT NULL COMMENT '申请时分配方式：ratio-比例，amount-金额',
+    retention_ratio decimal(10,8) DEFAULT NULL COMMENT '审核通过时租户预留款比例快照，0到1，历史记录可空',
     revision bigint NOT NULL DEFAULT 0 COMMENT '申请审核并发版本号',
     reviewer_user_id varchar(64) DEFAULT NULL COMMENT '审核人用户ID',
     reviewer_name varchar(100) DEFAULT NULL COMMENT '审核人姓名快照',
@@ -372,9 +374,9 @@ CREATE TABLE IF NOT EXISTS case_invoice_allocation
     allocation_ratio decimal(7,4) NOT NULL COMMENT '分配比例百分比，例如50.0000',
     allocation_amount decimal(15,2) NOT NULL COMMENT '分配金额（元）',
     payable_total decimal(15,2) NOT NULL DEFAULT 0 COMMENT '应付总额（元）',
-    reserve_payable decimal(15,2) NOT NULL DEFAULT 0 COMMENT '应付预留款（元）',
+    reserve_payable decimal(15,2) NOT NULL DEFAULT 0 COMMENT '应付预留款（元），审核通过时应付总额乘租户预留款比例',
     reserve_paid decimal(15,2) NOT NULL DEFAULT 0 COMMENT '已付预留款（元）',
-    consent_status varchar(20) NOT NULL DEFAULT 'pending' COMMENT '确认状态：pending、agreed、rejected',
+    consent_status varchar(20) NOT NULL DEFAULT 'pending' COMMENT '确认状态：pending、agreed、rejected，主办律师自动同意',
     consent_comment varchar(1000) DEFAULT NULL COMMENT '分配主体拒绝意见',
     consent_at datetime DEFAULT NULL COMMENT '确认时间',
     create_by varchar(64) DEFAULT NULL COMMENT '创建人',
@@ -430,8 +432,8 @@ CREATE TABLE IF NOT EXISTS case_finance_transaction
     tenant_id varchar(64) NOT NULL DEFAULT '0' COMMENT '租户ID',
     case_id varchar(64) NOT NULL COMMENT '案件ID',
     invoice_id varchar(64) DEFAULT NULL COMMENT '关联发票ID',
-    allocation_id varchar(64) DEFAULT NULL COMMENT '关联发票分配ID（预留款支付）',
-    transaction_type varchar(32) NOT NULL COMMENT '类型：receipt-收费，refund-退费，invoice_void-退票，invoice_refund-退票退费，expense-费用支出，reserve_payment-预留款支付',
+    allocation_id varchar(64) DEFAULT NULL COMMENT '关联发票分配ID（普通分配款或预留款支付）',
+    transaction_type varchar(32) NOT NULL COMMENT '类型：receipt-收费，refund-退费，invoice_void-退票，invoice_refund-退票退费，expense-费用支出，reserve_payment-预留款支付，allocation_payment-普通分配款支付',
     transaction_status varchar(24) NOT NULL COMMENT '流水状态快照：confirmed-财务已保存生效，pending/rejected 兼容历史审核记录',
     approval_status varchar(24) NOT NULL DEFAULT 'pending' COMMENT '历史审批状态兼容字段；新建收支明细保存为 approved',
     settlement_status varchar(24) NOT NULL DEFAULT 'pending' COMMENT '结算状态：新保存的收费、退款、退票及退票退费为 completed；pending/canceled 兼容历史记录',
@@ -473,7 +475,7 @@ CREATE TABLE IF NOT EXISTS case_finance_transaction
     KEY idx_case_finance_transaction_invoice (tenant_id,invoice_id,delete_flag),
     KEY idx_case_finance_transaction_allocation (tenant_id,allocation_id,delete_flag),
     KEY idx_case_finance_transaction_time (tenant_id,case_id,occurred_at,delete_flag)
-) ENGINE=InnoDB COMMENT='案件收支及预留款流水';
+) ENGINE=InnoDB COMMENT='案件收支及发票分配支付流水';
 
 SET @case_finance_counterparty_required = (
     SELECT COUNT(*) FROM information_schema.COLUMNS

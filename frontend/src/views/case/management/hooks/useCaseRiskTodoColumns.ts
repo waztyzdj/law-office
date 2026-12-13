@@ -23,6 +23,7 @@ const stageLabels: Record<CaseRiskTodo['stageCode'], string> = {
   letter_application: '函件申请',
   invoice_application: '发票申请',
   invoice_allocation: '发票分配确认',
+  invoice_allocation_adjustment: '发票分配调整',
 };
 
 const stageOptions: SelectOption[] = Object.entries(stageLabels).map(
@@ -65,6 +66,7 @@ function getActionLabel(record: CaseRiskTodo, done: boolean) {
     }
   }
   if (record.stageCode === 'invoice_allocation') return '确认分配';
+  if (record.stageCode === 'invoice_allocation_adjustment') return '调整分配';
   return getCaseRiskTodoOpenPayload(record).requestType ? '办理' : '办理审核';
 }
 
@@ -151,6 +153,9 @@ export function getCaseRiskTodoColumns(
         align: 'center' as const,
         columnType: 'select' as const,
         customRender: ({ record }: { record: CaseRiskTodo }) => {
+          if (record.status === 'pending' && record.stageCode === 'invoice_allocation_adjustment') {
+            return h(Tag, { color: 'processing' }, () => '待调整');
+          }
           const label =
             record.status === 'pending' &&
             (record.stageCode === 'invoice_allocation' ||

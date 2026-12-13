@@ -1,6 +1,7 @@
 package com.lawoffice.system.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
+import com.lawoffice.util.IdentityCardUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -65,7 +66,6 @@ public class UserServiceImpl extends BaseServiceImpl<UserMapper, User, UserVO> i
     private static final String PHONE_PATTERN = "^1[3-9]\\d{9}$";
     private static final String EMAIL_PATTERN = "^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+$";
     private static final String TELEPHONE_PATTERN = "^(?:\\d{3,4}-?)?\\d{7,8}$";
-    private static final String ID_CARD_PATTERN = "(^\\d{15}$)|(^\\d{17}[\\dXx]$)";
     private static final Set<String> CURRENT_USER_LOG_QUERY_FIELDS = Set.of(
             "logType", "logContent", "operateType", "ip", "requestUrl",
             "requestType", "costTime", "clientType", "createTime"
@@ -227,6 +227,24 @@ public class UserServiceImpl extends BaseServiceImpl<UserMapper, User, UserVO> i
         }
     }
 
+    /** 用户单笔、批量及导入写入共用身份证校验，空白号码按未填写处理。 */
+    private void normalizeIdCard(User user) {
+        user.setIdCard(trimToNull(user.getIdCard()));
+        if (StringUtils.hasText(user.getIdCard()) && !IdentityCardUtils.isValid(user.getIdCard())) {
+            throw new IllegalArgumentException("身份证号格式不正确");
+        }
+    }
+
+    @Override
+    protected void doBeforeBatchSave(BaseDTO<User> batchSaveDTO) {
+        if (batchSaveDTO.getEntityList() != null) batchSaveDTO.getEntityList().forEach(this::normalizeIdCard);
+    }
+
+    @Override
+    protected void doBeforeImport(List<User> dataList, BaseDTO<?> importDTO) {
+        dataList.forEach(this::normalizeIdCard);
+    }
+
     @Override
     protected void doBeforeSave(BaseDTO<User> saveDTO) {
         User user = saveDTO.getEntity();
@@ -282,7 +300,7 @@ public class UserServiceImpl extends BaseServiceImpl<UserMapper, User, UserVO> i
         user.setWorkNo(trimToNull(user.getWorkNo()));
         user.setPost(trimToNull(user.getPost()));
         user.setTelephone(trimToNull(user.getTelephone()));
-        user.setIdCard(trimToNull(user.getIdCard()));
+        normalizeIdCard(user);
     }
 
     /**
@@ -319,9 +337,6 @@ public class UserServiceImpl extends BaseServiceImpl<UserMapper, User, UserVO> i
         }
         if (StringUtils.hasText(user.getTelephone()) && !user.getTelephone().matches(TELEPHONE_PATTERN)) {
             throw new IllegalArgumentException("座机号码格式不正确");
-        }
-        if (StringUtils.hasText(user.getIdCard()) && !user.getIdCard().matches(ID_CARD_PATTERN)) {
-            throw new IllegalArgumentException("身份证号格式不正确");
         }
         if (user.getSex() != null && user.getSex() != 0 && user.getSex() != 1 && user.getSex() != 2) {
             throw new IllegalArgumentException("性别参数不正确");

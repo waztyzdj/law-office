@@ -146,6 +146,26 @@ CREATE TABLE `sys_depart_role_user`
 ) ENGINE = InnoDB COMMENT ='部门角色用户表';
 
 
+CREATE TABLE `sys_config`
+(
+    `id`           varchar(64)   NOT NULL COMMENT '主键id',
+    `tenant_id`    varchar(64)   NOT NULL DEFAULT '0' COMMENT '租户ID',
+    `config_code`  varchar(100)  NOT NULL COMMENT '配置项编码，租户内唯一',
+    `config_name`  varchar(100)  NOT NULL COMMENT '配置项名称',
+    `config_value` varchar(2000) NOT NULL COMMENT '配置项值；RetentionRatio为0至1的小数比例，最多8位小数',
+    `create_by`    varchar(64) DEFAULT NULL COMMENT '创建人',
+    `create_time`  datetime DEFAULT NULL COMMENT '创建时间',
+    `update_by`    varchar(64) DEFAULT NULL COMMENT '更新人',
+    `update_time`  datetime DEFAULT NULL COMMENT '更新时间',
+    `delete_flag`  int NOT NULL DEFAULT 0 COMMENT '删除标志，0有效，1已删除',
+    `delete_time`  datetime DEFAULT NULL COMMENT '删除时间',
+    `delete_by`    varchar(64) DEFAULT NULL COMMENT '删除人',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_sys_config_tenant_code` (`tenant_id`, `config_code`),
+    KEY `idx_sys_config_tenant_active` (`tenant_id`, `delete_flag`)
+) ENGINE=InnoDB COMMENT='租户配置项';
+
+
 CREATE TABLE `sys_dict`
 (
     `id`          varchar(64) NOT NULL,

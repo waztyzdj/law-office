@@ -13,8 +13,8 @@ import {
   Select,
   message,
 } from 'ant-design-vue';
+import { isValidIdCard } from '#/adapter/form/id-card';
 import {
-  isValidIdCard,
   options,
   partyRoles,
   partyTypes,
@@ -48,6 +48,10 @@ const selectedIdType = computed({
     return resolveIdType(form.value.idType);
   },
   set(value: IdType) {
+    if (value !== resolveIdType(form.value.idType)) {
+      delete form.value.idNo;
+      delete form.value.maskedIdNo;
+    }
     form.value.idType = value;
   },
 });

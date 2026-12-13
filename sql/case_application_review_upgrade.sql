@@ -416,6 +416,6 @@ EXECUTE case_application_stmt;
 DEALLOCATE PREPARE case_application_stmt;
 
 ALTER TABLE case_invoice MODIFY COLUMN collection_method varchar(32) DEFAULT NULL COMMENT '取件方式：pickup-自取，courier-快递';
-ALTER TABLE case_invoice MODIFY COLUMN invoice_status varchar(24) NOT NULL COMMENT '状态：draft-草稿，pending-待财务审核，approved-历史审核通过待补录开票信息，rejected-审核退回，issued-已审核并登记开票信息，voided-已作废';
+ALTER TABLE case_invoice MODIFY COLUMN invoice_status varchar(24) NOT NULL COMMENT '状态：draft-草稿，pending-待分配确认或财务审核，approved-历史审核通过待补录开票信息，rejected-分配异议或审核退回，issued-已审核并登记开票信息，voided-已作废';
 ALTER TABLE case_letter MODIFY COLUMN letter_status varchar(24) NOT NULL COMMENT '状态：draft-草稿，pending-待风控审核，approved-审核通过，rejected-审核退回，issued-已出具，canceled-已取消';
 

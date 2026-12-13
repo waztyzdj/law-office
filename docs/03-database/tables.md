@@ -87,17 +87,19 @@
 
 ## 案件费用收取
 
-`case_finance_transaction` 保存收费、退费、退票、退票退费及预留款支付记录。`transaction_type` 区分 `receipt/refund/invoice_void/invoice_refund/reserve_payment`；`approval_status` 记录 `pending/approved/rejected`，`settlement_status` 记录 `pending/completed/canceled`。审核人、审核时间、关联审批单、退款原因、作废金额、预留款金额和审核意见作为交易快照保存。`counterparty_name` 保存付款方或收款方快照，纯退票不涉及收付方时允许为空。`reserve_payment` 通过 `allocation_id` 关联具体发票分配且只允许财务主管登记完成，支付时同步累计该分配 `reserve_paid`。收费审核通过并确认到账后计入已收；退款和退票退费须结算完成才计入已退；发票作废金额只冲减累计开票，不冲减实际已收。旧 `transaction_status` 和 `confirmed_*` 保留兼容，升级脚本把原 `confirmed` 记录迁移为已审核且已完成。
+`case_finance_transaction` 保存收费、退费、退票、退票退费及发票分配支付记录。`transaction_type` 区分 `receipt/refund/invoice_void/invoice_refund/reserve_payment/allocation_payment`；`approval_status` 记录 `pending/approved/rejected`，`settlement_status` 记录 `pending/completed/canceled`。审核人、审核时间、关联审批单、退款原因、作废金额、预留款金额和审核意见作为交易快照保存。`counterparty_name` 保存付款方或收款方快照，纯退票不涉及收付方时允许为空。`reserve_payment` 和 `allocation_payment` 通过 `allocation_id` 关联发票分配，只允许财务主管登记完成。前者 reserve_flag=1，后者为0，预留支付同步累计该分配 reserve_paid，已付总额包含两类已完成支付并兼容历史预留付款。收费审核通过并确认到账后计入已收；退款和退票退费须结算完成才计入已退；发票作废金额只冲减累计开票，不冲减实际已收。旧 `transaction_status` 和 `confirmed_*` 保留兼容，升级脚本把原 `confirmed` 记录迁移为已审核且已完成。
 
 ## 案件发票申请
 
-`case_invoice` 保存发票抬头、金额、一般纳税人标记、服务项目、付款情况、关联合同和自取/快递信息。`allocation_mode` 保存申请时选择的 `ratio` 比例或 `amount` 金额分配方式。`paid_at` 为付款日期 `date`，接口使用 `YYYY-MM-DD`。`identity_number` 是申请时的证件号快照，列表不返回该字段，记录详情仅向申请人本人或当前租户财务主管返回完整值。提交后 `invoice_status=pending`；财务主管审核通过时需同时填写发票号码、票据类型和开票时间，并在同一事务置为 `issued`，审核拒绝则置为 `rejected`。`issued` 计入累计开票金额；历史 `approved` 记录仍可补录开票信息。审核字段和申请版本与合同获取共用约定，发票号码租户内唯一。票据类型编码为 `personal` 或 `company`。服务项目配置在 `sys_dict`/`sys_dict_item`，字典编码为 `case_invoice_service_item`，系统租户 `0` 和已有未删除租户均有各自的字典记录。
+`case_invoice` 保存发票抬头、金额、一般纳税人标记、服务项目、付款情况、关联合同和自取/快递信息。`allocation_mode` 保存申请时选择的 `ratio` 比例或 `amount` 金额分配方式。`paid_at` 为选填付款日期 date，接口使用 YYYY-MM-DD。receipt_ids 为申请选择的收费ID JSON数组，待审核申请会预占所选收费，审核通过才绑定 `case_finance_transaction.invoice_id`；审核拒绝后，收费根据 `invoice_status` 状态过滤重新开放。retention_ratio 为审核通过时的租户预留款比例快照，decimal(10,8)，范围0到1，历史已审核发票可为空。`identity_number` 是申请时的证件号快照，列表不返回该字段，记录详情仅向申请人本人或当前租户财务主管返回完整值。提交后 `invoice_status=pending`；财务主管审核通过时需同时填写发票号码、票据类型和开票时间，并在同一事务置为 `issued`，审核拒绝则置为 `rejected`。`issued` 计入累计开票金额；历史 `approved` 记录仍可补录开票信息。审核字段和申请版本与合同获取共用约定，发票号码租户内唯一。票据类型编码为 `personal` 或 `company`。服务项目配置在 `sys_dict`/`sys_dict_item`，字典编码为 `case_invoice_service_item`，系统租户 `0` 和已有未删除租户均有各自的字典记录。
 
-`case_invoice_allocation` 为单张发票保存分配主体及姓名快照、比例、分配金额、应付金额、10%应付预留、已付预留和确认状态。比例最多四位小数，金额精确到分；两种录入方式都保存派生字段，以最大分配项吸收舍入差来保证总额一致。`consent_comment` 保存分配主体拒绝意见。`case_lifecycle_workbench_upgrade.sql` 创建分配表并为既有表幂等补齐确认意见字段。
+`case_invoice_allocation` 为单张发票保存分配主体及姓名快照、比例、分配金额、应付总额、按审核时租户比例计算的应付预留、已付预留和确认状态。主办律师自动同意，其他分配人员分别确认。比例最多四位小数，金额精确到分；两种录入方式都保存派生字段，以最大分配项吸收舍入差来保证总额一致。`consent_comment` 保存分配主体拒绝意见。`case_lifecycle_workbench_upgrade.sql` 创建分配表并为既有表幂等补齐确认意见字段。
+
+分配异议使 `case_invoice.invoice_status` 置为 `rejected` 并推进申请版本，当前有效分配中存在 `consent_status=rejected` 的记录用于识别分配退回。该发票的其他分配确认及财务审核待办随申请状态结束，主办律师收到 `invoice_allocation_adjustment` 调整待办。重提在案件锁和申请版本校验下重新校验 `receipt_ids` 的收费可用性，在同一事务软删旧轮分配、生成新 ID 的分配记录，将原发票恢复为 `pending` 并推进版本。新轮主办律师为 `agreed`，其他人员为 `pending`。旧轮分配的确认结果和拒绝意见继续保存，已确认记录仍可查询本人已办。
 
 `case_invoice_address` 按租户和用户保存发票、合同获取和函件共用的快递地址、默认地址标记。三类申请均保存地址快照，后续修改地址簿不会改变既有申请记录。地址簿由 `sql/case_lifecycle_workbench_upgrade.sql` 创建。
 
-已有案件库在基础表、消息表和生命周期表就绪后，先执行发票资料/地址簿/字典升级 `sql/case_invoice_application_upgrade.sql`，再执行可重复运行的 `sql/case_application_review_upgrade.sql`。后者按缺失列/索引补齐三类申请审核结构，既有合同获取申请默认进入 `pending`，须重新审核通过才可下载；当前后端启动并访问申请、待办前须完成 DDL。
+已有案件库在基础表、消息表和生命周期表就绪后，先执行发票资料/地址簿/字典升级 `sql/case_invoice_application_upgrade.sql`，再执行可重复运行的 `sql/case_application_review_upgrade.sql`。后者按缺失列/索引补齐三类申请审核结构，既有合同获取申请默认进入 `pending`，须重新审核通过才可下载；当前后端启动并访问申请、待办前须完成 DDL。 随后执行 `sql/sys_config_upgrade.sql` 和 `sql/case_invoice_finance_upgrade.sql`，补齐租户配置比例、收费关联和付款流水类型。
 
 ## `sys_user`
 
@@ -224,6 +226,10 @@
 - `item_value`：字典项值。
 - `sort_order`：排序。
 - `status`：状态。
+
+## `sys_config`
+
+按租户保存配置项编码、名称和值，唯一键为 `(tenant_id, config_code)`。默认租户 `0` 的配置作为新租户初始化模板，复制时不覆盖租户已有配置。`RetentionRatio` 为预留款比例，配置值使用 0 至 1 的小数，例如 `0.1` 表示 10%，最多 8 位小数，缺失时业务读取默认值 `0`。历史数据库执行 `sql/sys_config_upgrade.sql`，脚本会为当前所有未删除租户和默认租户补入缺失的 `RetentionRatio=0` 配置并初始化配置项菜单和权限。
 
 ## `sys_files`
 

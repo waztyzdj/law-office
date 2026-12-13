@@ -5,6 +5,7 @@ import com.lawoffice.casefile.req.CaseInvoiceAddressRequest;
 import com.lawoffice.casefile.vo.CaseInvoiceAddressVO;
 import com.lawoffice.casefile.vo.CaseInvoiceOptionsVO;
 import com.lawoffice.casefile.vo.CaseInvoiceVO;
+import com.lawoffice.casefile.vo.CaseInvoiceReviewOptionsVO;
 import com.lawoffice.framework.dto.RequestContext;
 import com.lawoffice.system.vo.FileUploadVO;
 import org.springframework.web.multipart.MultipartFile;
@@ -14,6 +15,9 @@ import java.util.List;
 public interface ICaseInvoiceService {
     /** 返回当前案件委托人和有效合同供申请选择；完整证件号仅在此业务授权接口返回。 */
     CaseInvoiceOptionsVO options(String caseId, RequestContext context);
+
+    /** 查询财务审核可选合同及当前案件尚未关联发票的有效收费。 */
+    CaseInvoiceReviewOptionsVO reviewOptions(String invoiceId, RequestContext context);
 
     /** 校验办理权限并保存发票申请及其业务动作。 */
     CaseInvoiceVO apply(CaseInvoiceRequest.Apply request, RequestContext context);
@@ -35,6 +39,9 @@ public interface ICaseInvoiceService {
 
     /** 案件分配人员仅确认自己的发票分配快照，确认结果及通知动作独立留痕。 */
     CaseInvoiceVO confirmAllocation(CaseInvoiceRequest.ConfirmAllocation request, RequestContext context);
+
+    /** 仅主办律师可按发票版本重新提交分配异议退回的申请，原分配留痕并重新确认。 */
+    CaseInvoiceVO resubmitAllocation(CaseInvoiceRequest.ResubmitAllocation request, RequestContext context);
 
     /** 当前用户新增或更新自己的快递地址；默认地址仅在当前租户用户范围内生效。 */
     CaseInvoiceAddressVO saveAddress(CaseInvoiceAddressRequest request, RequestContext context);

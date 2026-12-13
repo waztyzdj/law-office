@@ -76,14 +76,21 @@ public final class CaseFinanceRequest {
             @NotBlank @Size(max=64) String transactionId,
             @NotNull LocalDateTime occurredAt) {}
 
-    /** 财务主管登记向本案成员支付预留款。 */
+    /** 财务主管登记向发票分配人支付款项，省略预留款标志兼容旧版预留款登记。 */
     public record CompleteReservePayment(
             @NotBlank @Size(max=64) String caseId,
             @NotNull @PositiveOrZero Long revision,
             @NotBlank @Size(max=64) String allocationId,
             @NotNull @DecimalMin(value="0.01") @Digits(integer=13,fraction=2) BigDecimal amount,
             @NotNull LocalDateTime occurredAt,
-            @Size(max=1000) String remark) {}
+            @Size(max=1000) String remark,
+            Boolean reserveFlag,
+            @Size(max=100) String idempotencyKey) {
+        public CompleteReservePayment(String caseId, Long revision, String allocationId, BigDecimal amount,
+                                      LocalDateTime occurredAt, String remark) {
+            this(caseId, revision, allocationId, amount, occurredAt, remark, true, null);
+        }
+    }
 
     /** 兼容旧版仅支持收款的提交协议。 */
     public record LegacySubmitReceipt(@NotBlank @Size(max=64) String caseId,

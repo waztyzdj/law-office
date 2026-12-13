@@ -28,7 +28,7 @@ import java.util.Set;
 public class CaseTodoServiceImpl implements ICaseTodoService {
     private static final Set<String> STAGE_CODES = Set.of(
             "intake", "contract", "closing", "receipt", "contract_application",
-            "letter_application", "invoice_application", "invoice_allocation");
+            "letter_application", "invoice_application", "invoice_allocation", "invoice_allocation_adjustment");
     private static final Set<String> TODO_STATUSES = Set.of("pending");
     private static final Set<String> DONE_STATUSES = Set.of("approved", "rejected", "agreed", "issued");
     private static final DateTimeFormatter DATE_TIME_FORMAT =

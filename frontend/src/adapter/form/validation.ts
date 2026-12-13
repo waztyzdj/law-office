@@ -1,10 +1,10 @@
 import { z } from '../form';
+import { isValidIdCard } from './id-card';
 
 export const passwordComplexityPattern =
   /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\dA-Za-z]).{8,20}$/;
 export const mobilePhonePattern = /^1[3-9]\d{9}$/;
 export const telephonePattern = /^(?:\d{3,4}-?)?\d{7,8}$/;
-export const idCardPattern = /(^\d{15}$)|(^\d{17}[\dXx]$)/;
 
 export function optionalString<T extends z.ZodTypeAny>(schema: T) {
   return z.preprocess(
@@ -40,5 +40,5 @@ export function optionalTelephoneRule(message = '请输入正确的座机号码'
 }
 
 export function optionalIdCardRule(message = '请输入正确的身份证号') {
-  return optionalString(z.string().regex(idCardPattern, message));
+  return optionalString(z.string().trim().refine(isValidIdCard, message));
 }

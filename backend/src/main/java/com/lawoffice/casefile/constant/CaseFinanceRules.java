@@ -7,9 +7,11 @@ public final class CaseFinanceRules {
     private CaseFinanceRules() {}
 
     public static final String RECEIPT="receipt", REFUND="refund", INVOICE_REFUND="invoice_refund",
-            INVOICE_VOID="invoice_void", RESERVE_PAYMENT="reserve_payment", PENDING="pending", CONFIRMED="confirmed",
+            INVOICE_VOID="invoice_void", RESERVE_PAYMENT="reserve_payment", ALLOCATION_PAYMENT="allocation_payment",
+            PENDING="pending", CONFIRMED="confirmed",
             APPROVED="approved", REJECTED="rejected", COMPLETED="completed";
     public static final String SETTLEMENT_PENDING="pending", SETTLEMENT_COMPLETED="completed", SETTLEMENT_CANCELED="canceled";
+    public static final String INVOICE_ISSUED="issued", INVOICE_UNISSUED="unissued";
     public static final Set<String> ADJUSTMENT_TYPES = Set.of(REFUND, INVOICE_VOID, INVOICE_REFUND);
     public static final Set<String> ALL_SUBMIT_TYPES = Set.of(RECEIPT, REFUND, INVOICE_VOID, INVOICE_REFUND);
     public static final String LAWYER_FEE="lawyer_fee", TASK_STAGE="receipt",

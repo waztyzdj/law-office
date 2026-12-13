@@ -84,7 +84,7 @@ public class CaseFinanceController {
 
     @PostMapping("/reserve/complete")
     @RequiresPermission(value={CaseRules.VIEW,CaseRules.EDIT},logical=RequiresPermission.Logical.OR)
-    @Operation(summary="登记案件分配主体的预留款支付")
+    @Operation(summary="财务主管登记发票分配普通款或预留款支付")
     public BaseResult<CaseFinanceDetailVO> completeReservePayment(@Valid @RequestBody CaseFinanceRequest.CompleteReservePayment input,HttpServletRequest request) {
         return BaseResult.success(finance.completeReservePayment(input,RequestContextUtils.buildContext(request)));
     }

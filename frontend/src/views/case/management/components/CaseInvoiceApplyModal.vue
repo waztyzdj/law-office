@@ -6,12 +6,12 @@ import type {
 } from '#/api/case/finance';
 import type { DictOption } from '#/api/system/dict';
 
+import { isValidIdCard } from '#/adapter/form/id-card';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useVbenDrawer } from '@vben/common-ui';
 import {
   Alert,
   Button,
-  DatePicker,
   Form,
   FormItem,
   Input,
@@ -30,6 +30,7 @@ import {
   saveCaseInvoiceAddress,
 } from '#/api/case/finance';
 import { listDictOptionsByCode } from '#/api/system/dict';
+import CaseInvoiceSupplementForm from './CaseInvoiceSupplementForm.vue';
 
 interface InvoiceAddress {
   id?: string;
@@ -54,6 +55,7 @@ const savingAddress = ref(false);
 const options = ref<CaseInvoiceOptions>();
 const serviceOptions = ref<DictOption[]>([]);
 const serviceError = ref(false);
+const supplementForm = ref<InstanceType<typeof CaseInvoiceSupplementForm>>();
 const address = ref<InvoiceAddress>();
 const selectedAddressId = ref<string>();
 const addressDraft = reactive<InvoiceAddress>(emptyAddress());
@@ -98,8 +100,9 @@ const form = reactive<CaseInvoiceApplyRequest>({
   allocations: [],
   serviceItem: '',
   quantity: 1,
-  paid: true,
-  collectionMethod: 'pickup',
+  paid: undefined,
+  receiptIds: [],
+  collectionMethod: undefined,
 });
 
 const selectedParty = computed(() =>
@@ -112,7 +115,6 @@ const hasCourierAddress = computed(() =>
 );
 const addressSummary = (item: InvoiceAddress) =>
   [item.province, item.city, item.district, item.detailAddress].filter(Boolean).join(' ');
-const getDatePopupContainer = (trigger: HTMLElement) => trigger.parentElement ?? trigger;
 const allocationMember = computed(() => options.value?.allocationMembers?.find(
   (member) => member.id === allocationDraft.subjectId,
 ));
@@ -146,6 +148,17 @@ const canSubmit = computed(() => !loading.value && !!options.value?.parties.leng
 watch(() => form.partyId, (partyId) => {
   form.identityNumber = options.value?.parties.find((party) => party.id === partyId)?.identityNumber ?? '';
 });
+watch(() => form.receiptIds, (receiptIds) => {
+  if (!receiptIds?.length || !options.value?.unlinkedReceipts) return;
+  const receiptsById = new Map(options.value.unlinkedReceipts.map((receipt) => [receipt.id, receipt]));
+  const selectedReceipts = receiptIds.map((id) => receiptsById.get(id));
+  if (selectedReceipts.some((receipt) => !receipt)) return;
+  const amountCents = selectedReceipts.reduce(
+    (total, receipt) => total + toCents(Number(receipt?.amount ?? 0)),
+    0,
+  );
+  form.amount = amountCents / 100;
+});
 
 function emptyAddress(): InvoiceAddress {
   return {
@@ -173,12 +186,13 @@ function resetForm() {
     quantity: 1,
     unit: undefined,
     specification: undefined,
-    paid: true,
+    paid: undefined,
+    receiptIds: [],
     payer: undefined,
     paidAt: undefined,
     email: undefined,
     contractId: undefined,
-    collectionMethod: 'pickup',
+    collectionMethod: undefined,
     pickupLocation: '',
     remark: undefined,
     financeRemark: undefined,
@@ -227,21 +241,23 @@ function previewAllocationAmountCents(index: number, mode = form.allocationMode,
   return amountFromRatio(ratios[index] ?? 0);
 }
 
-function previewAllocationRatio(index: number, mode = form.allocationMode, allocations = form.allocations) {
-  if (mode === 'ratio') return Number(allocations[index]?.ratio ?? 0);
+function previewAllocationRatio(index: number, precision = 4) {
+  if (form.allocationMode === 'ratio') return Number(form.allocations[index]?.ratio ?? 0);
   const totalCents = toCents(Number(form.amount || 0));
   if (totalCents <= 0) return 0;
-  const amountCents = allocations.map((item) => toCents(Number(item.amount ?? 0)));
+  const scale = 10 ** precision;
+  const amountCents = form.allocations.map((item) => toCents(Number(item.amount ?? 0)));
+  const ratioUnits = (amount: number) => Math.floor(amount * (100 * scale) / totalCents);
   if (amountCents.reduce((total, amount) => total + amount, 0) !== totalCents) {
-    return Math.floor((amountCents[index] ?? 0) * 1_000_000 / totalCents) / 10_000;
+    return ratioUnits(amountCents[index] ?? 0) / scale;
   }
   const balancingIndex = largestAllocationIndex(amountCents);
   if (index === balancingIndex) {
     const otherRatio = amountCents.reduce((total, amount, itemIndex) => itemIndex === balancingIndex
-      ? total : total + Math.floor(amount * 1_000_000 / totalCents), 0);
-    return Math.max(0, (1_000_000 - otherRatio) / 10_000);
+      ? total : total + ratioUnits(amount), 0);
+    return (100 * scale - otherRatio) / scale;
   }
-  return Math.floor((amountCents[index] ?? 0) * 1_000_000 / totalCents) / 10_000;
+  return ratioUnits(amountCents[index] ?? 0) / scale;
 }
 
 function allocationAmount(_item: CaseInvoiceApplyRequest['allocations'][number], index: number) {
@@ -255,23 +271,15 @@ function allocationRatio(_item: CaseInvoiceApplyRequest['allocations'][number], 
 function changeAllocationMode(mode: 'ratio' | 'amount') {
   if (mode === form.allocationMode) return;
   if (mode === 'amount') {
-    form.allocations = form.allocations.map((item) => ({
+    form.allocations = form.allocations.map((item, index) => ({
       subjectId: item.subjectId,
-      amount: previewAllocationAmountCents(form.allocations.indexOf(item), 'ratio') / 100,
+      amount: previewAllocationAmountCents(index) / 100,
     }));
   } else {
-    const previous = [...form.allocations];
-    const values = previous.map((_item, index) => previewAllocationAmountCents(index, 'amount', previous));
-    form.allocations = previous.map((item, index) => ({
+    form.allocations = form.allocations.map((item, index) => ({
       subjectId: item.subjectId,
-      amount: (values[index] ?? 0) / 100,
+      ratio: previewAllocationRatio(index, 2),
     }));
-    const balancingIndex = largestAllocationIndex(values);
-    const ratios = form.allocations.map((_item, index) => index === balancingIndex
-      ? 0
-      : Math.floor((values[index] ?? 0) * 1_000_000 / toCents(Number(form.amount || 0))));
-    ratios[balancingIndex] = Math.max(0, 1_000_000 - ratios.reduce((total, value) => total + value, 0));
-    form.allocations = form.allocations.map((item, index) => ({ subjectId: item.subjectId, ratio: (ratios[index] ?? 0) / 10_000 }));
   }
   form.allocationMode = mode;
 }
@@ -441,6 +449,10 @@ function validateForm() {
     message.warning(selectedParty.value.partyType === 'person' ? '请填写身份证号' : '请填写税务登记号');
     return false;
   }
+  if (selectedParty.value.partyType === 'person' && !isValidIdCard(form.identityNumber)) {
+    message.warning('身份证号码格式不正确');
+    return false;
+  }
   if (!form.contactAddress.trim() || !form.contactPhone.trim()) {
     message.warning('请填写联系地址和联系电话');
     return false;
@@ -464,20 +476,9 @@ function validateForm() {
     message.warning('数量必须是大于 0 的整数');
     return false;
   }
-  if (form.paid && (!form.payer?.trim() || !form.paidAt)) {
-    message.warning('请填写付款人和付款时间');
-    return false;
-  }
-  if (form.email?.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-    message.warning('请输入有效邮箱');
-    return false;
-  }
+  if (supplementForm.value?.validate() === false) return false;
   if (form.contactPhone.trim() && !/^(1\d{10}|0\d{2,3}-?\d{7,8})$/.test(form.contactPhone.trim())) {
     message.warning('请输入有效联系电话');
-    return false;
-  }
-  if (form.collectionMethod === 'pickup' && !form.pickupLocation?.trim()) {
-    message.warning('请填写取件地点');
     return false;
   }
   if (form.collectionMethod === 'courier' && !hasCourierAddress.value) {
@@ -517,6 +518,7 @@ async function handleSubmit() {
       email: form.email?.trim() || undefined,
       payer: form.paid ? form.payer?.trim() : undefined,
       paidAt: form.paid ? form.paidAt : undefined,
+      receiptIds: form.paid ? form.receiptIds ?? [] : [],
       pickupLocation: form.collectionMethod === 'pickup' ? form.pickupLocation?.trim() : undefined,
       recipientName: form.collectionMethod === 'courier' ? address.value?.recipientName : undefined,
       recipientPhone: form.collectionMethod === 'courier' ? address.value?.recipientPhone : undefined,
@@ -578,36 +580,13 @@ defineExpose({ open });
       <FormItem label="数量" required><InputNumber v-model:value="form.quantity" :min="1" :precision="0" :disabled="submitting" :controls="false" class="full-width" /></FormItem>
       <FormItem label="单位"><Input v-model:value="form.unit" :disabled="submitting" placeholder="请输入服务项目的单位" /></FormItem>
       <FormItem label="规格型号"><Input v-model:value="form.specification" :disabled="submitting" placeholder="请输入服务项目的规格型号" /></FormItem>
-      <FormItem label="是否已缴款" required>
-        <Radio.Group v-model:value="form.paid" :disabled="submitting">
-          <Radio :value="true">是</Radio><Radio :value="false">否</Radio>
-        </Radio.Group>
-      </FormItem>
-      <template v-if="form.paid">
-        <FormItem label="付款人" required><Input v-model:value="form.payer" :disabled="submitting" placeholder="请输入付款人姓名" /></FormItem>
-        <FormItem label="付款时间" required>
-          <div class="payment-date-field">
-            <DatePicker
-              v-model:value="form.paidAt" format="YYYY-MM-DD" value-format="YYYY-MM-DD"
-              :disabled="submitting" :get-popup-container="getDatePopupContainer"
-              :popup-style="{ zIndex: 1110 }" placeholder="请选择付款时间" class="full-width"
-            />
-          </div>
-        </FormItem>
-      </template>
-      <FormItem label="邮箱"><Input v-model:value="form.email" :disabled="submitting" placeholder="请输入邮箱" /></FormItem>
-      <FormItem v-if="options.contracts.length > 0" label="关联合同">
-        <Select v-model:value="form.contractId" allow-clear :disabled="submitting" placeholder="请选择关联合同" :options="options.contracts.map((contract) => ({ label: contract.name, value: contract.id }))" />
-      </FormItem>
-      <FormItem label="取件方式" required>
-        <Radio.Group v-model:value="form.collectionMethod" :disabled="submitting">
-          <Radio value="pickup">自取</Radio><Radio value="courier">快递</Radio>
-        </Radio.Group>
-      </FormItem>
-      <FormItem v-if="form.collectionMethod === 'pickup'" label="取件地点" required>
-        <Input v-model:value="form.pickupLocation" :disabled="submitting" placeholder="请输入取件地点" />
-      </FormItem>
-      <FormItem v-else label="寄送至" required>
+      <CaseInvoiceSupplementForm
+        ref="supplementForm" :model-value="form" :contracts="options.contracts"
+        :receipts="options.unlinkedReceipts" :disabled="submitting" :validate-courier="false"
+        @update:model-value="Object.assign(form, $event)"
+      >
+        <template #courier>
+      <FormItem label="寄送至" required>
         <Radio.Group
           v-if="options.addresses.length" v-model:value="selectedAddressId" class="address-list"
           :disabled="submitting" @change="handleAddressSelect($event.target.value)"
@@ -637,14 +616,12 @@ defineExpose({ open });
           <PlusOutlined /> 新增地址
         </Button>
       </FormItem>
+        </template>
+      </CaseInvoiceSupplementForm>
       <FormItem label="备注"><Input.TextArea v-model:value="form.remark" :rows="3" :maxlength="1000" show-count :disabled="submitting" placeholder="请输入您想填写至发票备注中的内容" class="textarea-count" /></FormItem>
       <FormItem label="财务附言"><Input.TextArea v-model:value="form.financeRemark" :rows="3" :maxlength="1000" show-count :disabled="submitting" placeholder="请输入您想给财务的备注信息" class="textarea-count" /></FormItem>
       <FormItem label="比例/金额分配" required>
         <div class="allocation-editor">
-          <Alert
-            type="warning" show-icon
-            :message="form.allocationMode === 'ratio' ? '分配比例合计必须为 100%' : '分配金额合计必须等于发票金额'"
-          />
           <div class="allocation-mode">
             <span>分配方式</span>
             <Radio.Group :value="form.allocationMode" :disabled="submitting" @change="handleAllocationModeChange">
@@ -661,7 +638,7 @@ defineExpose({ open });
                 <strong>{{ allocationSubjectName(item.subjectId) }}</strong>
                 <span v-if="allocationContact(item.subjectId)">{{ allocationContact(item.subjectId) }}</span>
               </div>
-              <span>{{ allocationRatio(item, index).toFixed(4).replace(/0+$/, '').replace(/\.$/, '') }}%</span>
+              <span>{{ allocationRatio(item, index).toFixed(2).replace(/0+$/, '').replace(/\.$/, '') }}%</span>
               <span>¥ {{ currency.format(allocationAmount(item, index)) }}</span>
               <div class="allocation-actions">
                 <Button type="link" :disabled="submitting" @click="openAllocationDialog(index)">编辑</Button>
@@ -673,7 +650,7 @@ defineExpose({ open });
             </Button>
             <div class="allocation-total" :class="{ 'allocation-total-invalid': !allocationComplete }">
               <span>当前分配</span>
-              <span>{{ allocationTotalRatio.toFixed(4).replace(/0+$/, '').replace(/\.$/, '') }}%</span>
+              <span>{{ allocationTotalRatio.toFixed(2).replace(/0+$/, '').replace(/\.$/, '') }}%</span>
               <span>¥ {{ currency.format(allocationTotalAmount) }}</span>
               <span v-if="allocationComplete">已平衡</span>
               <span v-else>未平衡</span>
@@ -704,8 +681,8 @@ defineExpose({ open });
         </FormItem>
         <FormItem :label="form.allocationMode === 'ratio' ? '分配比例' : '分配金额'" required>
           <InputNumber
-            v-model:value="allocationDraft.share" :min="0.0001" :max="form.allocationMode === 'ratio' ? 100 : form.amount"
-            :precision="form.allocationMode === 'ratio' ? 4 : 2" :controls="false" :disabled="submitting"
+            v-model:value="allocationDraft.share" :min="0.01" :max="form.allocationMode === 'ratio' ? 100 : form.amount"
+            :precision="2" :controls="false" :disabled="submitting"
             :addon-after="form.allocationMode === 'ratio' ? '%' : '元'" class="full-width"
           />
         </FormItem>
@@ -744,7 +721,7 @@ defineExpose({ open });
 .allocation-dialog-form { padding-top: 20px; }
 .allocation-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; border-top: 1px solid hsl(var(--border)); }
 .allocation-editor { display: grid; gap: 14px; }
-.allocation-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.allocation-mode { display: flex; min-height: 32px; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .allocation-table { display: grid; min-width: 0; }
 .allocation-table-head, .allocation-table-row, .allocation-total { display: grid; grid-template-columns: minmax(180px, 2fr) minmax(90px, 1fr) minmax(120px, 1fr) minmax(160px, 1.2fr); align-items: center; gap: 10px; padding: 10px 8px; border-bottom: 1px solid hsl(var(--border)); }
 .allocation-table-head { color: hsl(var(--muted-foreground)); background: hsl(var(--muted) / 0.4); font-size: 12px; }
@@ -759,7 +736,6 @@ defineExpose({ open });
 .full-width { width: 100%; }
 .long-text { overflow-wrap: anywhere; }
 .invoice-loading { display: grid; min-height: 180px; place-items: center; color: hsl(var(--muted-foreground)); }
-.payment-date-field { position: relative; }
 .address-list { display: grid; width: 100%; gap: 10px; }
 .address-card { display: flex; align-items: flex-start; width: 100%; gap: 8px; padding: 12px; border: 1px solid hsl(var(--border)); border-radius: 6px; }
 .address-card-selected { border-color: hsl(var(--primary)); }
